@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem or private privacy question
+    url: https://github.com/dpedestrian/pedestrian-flight-deck/security/advisories/new
+    about: Report it privately. Only the author can see what you send.

@@ -1,0 +1,94 @@
+name: Bug report
+description: Something in Pedestrian Flight Deck doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. Everything you write here is **public**.
+
+        **Before you post, keep these out of the issue:**
+        - Other players' names. Incident reports saved from the Incidents window contain them: remove them, or replace each with "Player 1", "Player 2" and so on.
+        - Your telemetry passphrase, your account details and anything else private.
+        - Whole Game.log files. Copy only the few lines that matter, and remove names from them.
+        - Recordings, unless you have checked them first: they hold your ship, location, server shard, aUEC balance, CrimeStat and contracts.
+
+        A security problem, or a privacy question you'd rather not ask in public? Don't open an issue: use the private form under the repository's **Security** tab, **Report a vulnerability**.
+  - type: input
+    id: version
+    attributes:
+      label: Deck version
+      description: The version you downloaded, such as 0.2.0. Windows also shows it in Settings > Apps > Installed apps.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Installer (setup.exe)
+        - Portable zip
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+  - type: input
+    id: game
+    attributes:
+      label: Game version and channel
+      description: Such as "5.0 LIVE" or "5.0 PTU". An incident report shows the game version.
+      placeholder: "LIVE"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The steps, if you know them. "It happened once while landing" helps too.
+      placeholder: |
+        1. Connect to the game
+        2. Get in a ship and ...
+        3. ...
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where in the deck
+      multiple: true
+      options:
+        - Connecting to the game
+        - Flight or ship status
+        - Shields or damage
+        - Fuel, quantum travel
+        - Mining or salvage
+        - Alerts, tones or spoken call-outs
+        - Action buttons
+        - Contracts or cargo plan
+        - Hangar or refinery notices
+        - Incidents
+        - Recordings
+        - Themes or colours
+        - Your own art
+        - Installing, updating or moving data from SC MFD Deck
+        - Something else
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or other details
+      description: Drag screenshots in here. Check them for other players' names first.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed other players' names and anything private from this issue and its attachments.
+          required: true

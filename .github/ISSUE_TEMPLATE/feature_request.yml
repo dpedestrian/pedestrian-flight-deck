@@ -1,0 +1,27 @@
+name: Idea or request
+description: Suggest something new for the deck, or a change to something it does.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Everything you write here is **public**.
+
+        Good to know before you ask: the deck can only show what the game's telemetry sends, and its buttons act only when you click them. It never presses keys or acts for you by itself, and it doesn't read the game's memory or network traffic.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What you'd like the deck to do.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: When it would help
+      description: The moment in the game when you'd use it, such as "landing at night" or "during a bounty fight".
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Sketches, screenshots or examples. Check screenshots for other players' names first.
