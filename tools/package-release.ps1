@@ -1,7 +1,8 @@
 # Packs a release after `cargo tauri build` (run in src-tauri): the portable zip, with the same
 # licence files and README the installer carries, and SHA256SUMS.txt for the installer and the zip.
 # Run from the project folder: powershell -File tools/package-release.ps1
-# Output goes to dist/ (not committed).
+# Output goes to dist/ (not committed). Download names use dots, not spaces, because GitHub turns
+# spaces in release file names into dots and SHA256SUMS.txt must match the names people download.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cargo = Get-Content "$root\src-tauri\Cargo.toml" -Raw
@@ -18,12 +19,13 @@ Copy-Item "$root\LICENSE" "$stage\LICENSE.txt"
 Copy-Item "$root\README.md" "$stage\README.md"
 Copy-Item -Recurse "$root\licenses" "$stage\licenses"
 
-$zip = "$dist\Pedestrian Flight Deck_${version}_x64-portable.zip"
+$zip = "$dist\Pedestrian.Flight.Deck_${version}_x64-portable.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $stage -DestinationPath $zip
-Copy-Item $setup.FullName $dist
+$setupOut = "$dist\Pedestrian.Flight.Deck_${version}_x64-setup.exe"
+Copy-Item $setup.FullName $setupOut
 
-$sums = foreach ($file in @("$dist\$($setup.Name)", $zip)) {
+$sums = foreach ($file in @($setupOut, $zip)) {
   $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
   "$hash  $(Split-Path -Leaf $file)"
 }
