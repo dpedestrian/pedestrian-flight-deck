@@ -1,0 +1,11 @@
+# Text files use LF in the repository and on checkout, whatever the contributor's settings.
+* text=auto eol=lf
+*.ico binary
+*.png binary
+*.webp binary
+*.jpg binary
+*.glb binary
+# The licence copies stay byte for byte as their authors wrote them.
+LICENSE -text
+licenses/** -text
+tools/licence-texts/** -text

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pedestrian Flight Deck",
+  "identifier": "io.github.dpedestrian.pedestrian-flight-deck",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Pedestrian Flight Deck",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 500
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "publisher": "DPedestrian",
+    "copyright": "Copyright (c) 2026 DPedestrian",
+    "homepage": "https://github.com/dpedestrian/pedestrian-flight-deck",
+    "license": "BSD-3-Clause",
+    "shortDescription": "Free second-screen flight and status deck for Star Citizen, built on the game's telemetry. Unofficial.",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "../README.md": "README.md",
+      "../licenses/": "licenses/"
+    }
+  }
+}

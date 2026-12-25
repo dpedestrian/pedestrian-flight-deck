@@ -1,0 +1,157 @@
+'use strict';
+
+// Ground call-outs and the gear-up and sink-rate warnings, from the ground radar, the vertical
+// speed, the gear and the landed flag; and the red alert at the end. All of it is our own: the
+// game gives no such alerts. Pure logic, without the page, so that it can be checked against
+// recordings outside the app.
+//
+// It goes by the ground radar, not the flight phase, which needs air and so never says "Low
+// altitude" over an airless moon.
+
+const CALLOUT_HEIGHTS = [100, 50, 40, 30, 20, 10]; // m above ground, highest first.
+const CALLOUT_SINK_MS = 0.5; // A height is called only on the way down.
+const CALLOUT_CONFIRM_FRAMES = 2; // The radar can jump for a frame or two; a crossing must hold.
+// A height is called again only after a climb back above it, by 20% and 3 m, or after the ground
+// has stayed that far below for 2 s (flying off a cliff edge): a hover that wobbles around a
+// height, or a radar jump on the way down (one lasted 1 s), must not call it twice.
+const rearmHeight = (h) => h * 1.2 + 3;
+const CLIMB_MS = 0.5;
+const REARM_HOLD_MS = 2000;
+const CONTACT_AFTER_CALL_MS = 30000; // "Contact" only ends a descent that was called out.
+
+const GEAR_WARN_M = 100;
+const GEAR_WARN_SINK_MS = 1; // Hovering or climbing is no landing.
+const GEAR_WARN_HOLD_MS = 3000; // A sink rate that wavers around the limit must not flicker it.
+// Sink-rate limits by height, set above the fastest of the author's normal landings in 8 recordings
+// (21.9, 20.3 and 12.9 m/s in these bands). No recording has a crash to say where harm begins.
+const SINK_LIMITS = [[20, 15], [50, 22], [100, 25]]; // [below m, m/s down]
+const SINK_HOLD_MS = 2000;
+
+const sinkLimit = (height) => SINK_LIMITS.find(([below]) => height < below)?.[1] ?? null;
+
+/**
+ * Returns step(ship, now), to call once a frame with the frame's ship (null when there is none,
+ * or while the deck waits) and a time in ms. Each step returns { call, gear, sink }: call is a
+ * height ("100" … "10"), "Contact" or null; gear and sink say whether those warnings are on.
+ */
+function groundWatch() {
+  // Heights called on this descent, or already passed when the ship was first seen (on the
+  // ground, or in mid-air on connecting). Null until the first radar reading after a reset or
+  // after the radar lost the ground.
+  let called = null;
+  let below = new Map(); // Height -> frames in a row below it, on the way down.
+  let above = new Map(); // Height -> since when the ship has been above its re-arm height.
+  let lastCall = -Infinity;
+  let gearUntil = 0;
+  let sinkUntil = 0;
+  const off = { call: null, gear: false, sink: false };
+  const reset = () => {
+    called = null;
+    below = new Map();
+    above = new Map();
+    lastCall = -Infinity;
+    gearUntil = sinkUntil = 0;
+  };
+  reset();
+
+  return function step(ship, now) {
+    if (!ship) {
+      reset();
+      return off;
+    }
+    const height = ship.radar_altitude_m;
+    const vs = ship.vertical_speed_ms ?? 0;
+    if (ship.landed === true) {
+      const contact = now - lastCall < CONTACT_AFTER_CALL_MS;
+      reset();
+      return contact ? { ...off, call: 'Contact' } : off;
+    }
+
+    let call = null;
+    if (height == null) {
+      // Out of the radar's range, so far from the ground: heights are armed again by the next
+      // reading, which is how a climb out of range still re-arms them.
+      called = null;
+      below.clear();
+      above.clear();
+    } else {
+      // Only the heights already passed: a first reading between a height and its re-arm height
+      // is still above it, so that height is called on the way down. Re-arming keeps its margin.
+      called ??= new Set(CALLOUT_HEIGHTS.filter((h) => height < h));
+      for (const h of CALLOUT_HEIGHTS) {
+        if (height <= rearmHeight(h)) above.delete(h);
+        else if (!above.has(h)) above.set(h, now);
+        if (above.has(h) && (vs > CLIMB_MS || now - above.get(h) >= REARM_HOLD_MS)) called.delete(h);
+        if (!called.has(h) && height < h && vs < -CALLOUT_SINK_MS) {
+          const frames = (below.get(h) ?? 0) + 1;
+          below.set(h, frames);
+          if (frames >= CALLOUT_CONFIRM_FRAMES) {
+            called.add(h);
+            below.delete(h);
+            call = String(h); // When several heights pass at once, the lowest is said.
+          }
+        } else {
+          below.delete(h);
+        }
+      }
+    }
+    if (call) lastCall = now;
+
+    const gearUnsafe = ship.gear != null && ship.gear !== 'Down' && ship.gear !== 'Lowering';
+    if (!gearUnsafe) gearUntil = 0;
+    else if (height != null && height < GEAR_WARN_M && vs < -GEAR_WARN_SINK_MS) gearUntil = now + GEAR_WARN_HOLD_MS;
+
+    const limit = height == null ? null : sinkLimit(height);
+    if (limit != null && -vs > limit) sinkUntil = now + SINK_HOLD_MS;
+    if (height == null || height >= GEAR_WARN_M * 1.5) sinkUntil = 0; // Left the ground behind.
+
+    return { call, gear: now < gearUntil, sink: now < sinkUntil };
+  };
+}
+
+// ---- Red alert, from the ship's HIT and MISL lights. ----
+// In the author's one recorded fight the HIT light flashed for 1 to 2 s at each hit, with 2 to 35 s
+// between hits; the MISL light came on twice, for about 3 s. So the alert stays up until neither
+// light has been on for 45 s, and a missile light that went off for 5 s is a new missile.
+const RED_ALERT_QUIET_MS = 45000;
+const UNDER_FIRE_MS = 3000; // After the HIT light goes off, the alert still counts as under fire.
+const MISSILE_REARM_MS = 5000;
+
+/**
+ * Returns step(ship, now) -> { red, underFire, missile, raised, newMissile }: red while the alert
+ * is up (from a hit or a missile); underFire while hits land; missile while the MISL light is
+ * on; raised in the frame of the first hit while the alert is up, even if a missile put it up;
+ * newMissile in the frame a new missile is first seen. A null ship (no telemetry) lowers it.
+ */
+function combatWatch() {
+  let lastHit = -Infinity;
+  let lastActive = -Infinity;
+  let missileOn = false;
+  let missileOff = -Infinity;
+  let red = false;
+  let hitThisAlert = false;
+  return (ship, now) => {
+    if (ship === null) {
+      red = missileOn = hitThisAlert = false;
+      lastHit = lastActive = missileOff = -Infinity;
+      return { red, underFire: false, missile: false, raised: false, newMissile: false };
+    }
+    const lit = (state) => state === 'minor' || state === 'major';
+    const hit = lit(ship?.conditions?.hit);
+    const missile = lit(ship?.conditions?.missile);
+    if (hit) lastHit = now;
+    if (hit || missile) lastActive = now;
+
+    const newMissile = missile && !missileOn && now - missileOff >= MISSILE_REARM_MS;
+    if (missileOn && !missile) missileOff = now;
+    missileOn = missile;
+
+    red = now - lastActive < RED_ALERT_QUIET_MS;
+    if (!red) hitThisAlert = false;
+    const raised = hit && !hitThisAlert;
+    if (hit) hitThisAlert = true;
+    return { red, underFire: now - lastHit < UNDER_FIRE_MS, missile, raised, newMissile };
+  };
+}
+
+if (typeof module !== 'undefined') module.exports = { groundWatch, combatWatch, CALLOUT_HEIGHTS };

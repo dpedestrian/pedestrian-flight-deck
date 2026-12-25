@@ -1,0 +1,13 @@
+/src-tauri/target/
+/src-tauri/gen/
+# cargo metadata output for tools/third-party-licenses.js
+/meta.json
+# Editors and Windows
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+# Release files made by tools/package-release.ps1
+/dist/

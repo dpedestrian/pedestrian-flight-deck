@@ -1,0 +1,709 @@
+/* Every size is in rem, and 1rem follows the window, so the whole deck scales together.
+   The deck is designed for 80 by 54 rem. */
+:root {
+  font-size: clamp(10px, min(1.25vw, 1.85vh), 30px);
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--tint) / 0.35) transparent;
+}
+
+/* Colour themes (Settings > General). Each theme sets every colour of the deck; values ending in
+   -rgb, and --tint, --panel and the like, are "r g b" so a rule can add its own opacity. A theme
+   block also applies to the swatches in Settings, which carry their own data-theme. The alert
+   colours are separate: each theme has three sets, and data-alerts picks one (below). Changing any value here: run node tools/check-themes.js ui/style.css from the project folder. */
+/* Every theme's defaults, which a theme block below can change: the instrument groups' colours
+   (shields, the ship or player picture, health and the like, fuel) are the fill, and the
+   scene backgrounds keep the colours they were drawn in (pictures.js turns them: --scene-hue
+   in degrees, --scene-chroma and --scene-light as factors, in OKLCH). */
+:root, [data-theme] {
+  --shield-rgb: var(--fill-rgb); --craft-rgb: var(--fill-rgb); --vital-rgb: var(--fill-rgb); --fuel-rgb: var(--fill-rgb);
+  --scene-hue: 0; --scene-chroma: 1; --scene-light: 1;
+}
+:root, [data-theme="blue"] {
+  --ink: #eef1fb; --quiet: #b3bcd8; --dim: #8089a8;
+  --tint: 190 203 255; --tint-hi: 220 228 255;
+  --fill: #c9d4ff; --fill-rgb: 201 212 255;
+  --accent: #9fb2ff; --accent-hi: #b9c7ff; --pressed: 110 130 255; --button: 150 168 235;
+  --panel: 17 21 48; --panel-hi: 52 61 112; --deep: 10 13 34; --deeper: 8 10 28;
+  --surface: #1b2047; --page: #10132a; --on-accent: #10132a; --glow: 240 244 255;
+  --shade-near-1: #8291dd; --shade-near-2: #4a58a3; --shade-near-3: #1d2556;
+  --shade-head-1: #8796e0; --shade-head-2: #35428a; --shade-far-1: #3a4688; --shade-far-2: #12183a;
+  --shade-glass-1: #e6edff; --shade-glass-2: #8fa6ff; --shade-glass-3: #3b4ba3; --shade-fade: #080b1e;
+  --std-warning: 255 201 92; --std-danger: 255 130 112; --std-good: 127 227 174;
+  --rg-warning: 255 222 70; --rg-danger: 255 110 60; --rg-good: 90 180 255;
+  --by-warning: 255 170 60; --by-danger: 255 70 120; --by-good: 100 230 140;
+  --line: rgb(var(--tint) / 0.2); --track: rgb(var(--tint) / 0.16);
+}
+/* Sampled from the MISC Hull C's holo HUD: yellow labels, pale cyan text, and its red. Warning
+   moves to orange and ready to cyan, away from the yellow fill. */
+[data-theme="yellow"] {
+  --ink: #e6fbfd; --quiet: #aac4c7; --dim: #74898c;
+  --tint: 235 232 150; --tint-hi: 250 248 190;
+  --fill: #f6ef7a; --fill-rgb: 246 239 122;
+  --accent: #f2e86a; --accent-hi: #fff59a; --pressed: 200 190 60; --button: 205 200 130;
+  --panel: 18 19 16; --panel-hi: 54 54 38; --deep: 10 11 9; --deeper: 7 8 6;
+  --surface: #1d1e18; --page: #121310; --on-accent: #15160f; --glow: 255 255 225;
+  --shade-near-1: #c9c26a; --shade-near-2: #7d7838; --shade-near-3: #2c2a14;
+  --shade-head-1: #d0c973; --shade-head-2: #5e5a2c; --shade-far-1: #5c5830; --shade-far-2: #1a190d;
+  --shade-glass-1: #f7fbff; --shade-glass-2: #bfe9ee; --shade-glass-3: #4d7c82; --shade-fade: #0b0b07;
+  --std-warning: 255 160 70; --std-danger: 253 106 128; --std-good: 110 215 255;
+  --rg-warning: 255 140 40; --rg-danger: 235 70 170; --rg-good: 90 170 255;
+  --line: rgb(var(--tint) / 0.2); --track: rgb(var(--tint) / 0.16);
+  --scene-hue: -169; --scene-chroma: 0.6;
+}
+/* Green: ready moves to cyan and warning to orange, away from the green fill. */
+[data-theme="green"] {
+  --ink: #eafbee; --quiet: #a9c9b2; --dim: #748f7c;
+  --tint: 170 235 190; --tint-hi: 205 248 215;
+  --fill: #a6f5a0; --fill-rgb: 166 245 160;
+  --accent: #7fe08a; --accent-hi: #a3f0ac; --pressed: 80 180 100; --button: 140 210 155;
+  --panel: 12 24 17; --panel-hi: 34 64 44; --deep: 7 15 10; --deeper: 5 11 7;
+  --surface: #13261a; --page: #0c1a11; --on-accent: #0b1a10; --glow: 235 255 238;
+  --shade-near-1: #7fc98f; --shade-near-2: #3f8052; --shade-near-3: #163021;
+  --shade-head-1: #86d196; --shade-head-2: #2f6a40; --shade-far-1: #33704a; --shade-far-2: #0e2216;
+  --shade-glass-1: #effff2; --shade-glass-2: #9ef0b4; --shade-glass-3: #2f7a4c; --shade-fade: #06100a;
+  --std-warning: 255 175 60; --std-danger: 255 95 100; --std-good: 120 220 255;
+  --rg-warning: 255 185 50; --rg-danger: 230 80 190; --rg-good: 90 180 255;
+  --by-warning: 255 170 60; --by-danger: 255 70 120; --by-good: 100 200 255;
+  --line: rgb(var(--tint) / 0.2); --track: rgb(var(--tint) / 0.16);
+  --scene-hue: -120; --scene-chroma: 0.7;
+}
+/* Amber, like an old CRT: warning moves to pale yellow, away from the amber fill. */
+[data-theme="amber"] {
+  --ink: #fff3e0; --quiet: #d6bfa0; --dim: #9a8468;
+  --tint: 255 200 140; --tint-hi: 255 225 190;
+  --fill: #ffb35c; --fill-rgb: 255 179 92;
+  --accent: #ffad4d; --accent-hi: #ffc47e; --pressed: 220 140 60; --button: 235 180 120;
+  --panel: 26 17 10; --panel-hi: 70 44 22; --deep: 15 10 6; --deeper: 11 7 4;
+  --surface: #2a1c10; --page: #1a1109; --on-accent: #1a1109; --glow: 255 245 225;
+  --shade-near-1: #d99a52; --shade-near-2: #8a5a28; --shade-near-3: #33200e;
+  --shade-head-1: #e0a35a; --shade-head-2: #6e461f; --shade-far-1: #6b4520; --shade-far-2: #20140a;
+  --shade-glass-1: #fff6e8; --shade-glass-2: #ffc98a; --shade-glass-3: #8a5a28; --shade-fade: #0e0905;
+  --std-warning: 255 245 130; --std-danger: 255 85 95; --std-good: 127 227 174;
+  --rg-warning: 255 245 130; --rg-danger: 230 80 190; --rg-good: 90 180 255;
+  --by-warning: 255 245 150; --by-danger: 255 70 120; --by-good: 100 230 140;
+  --line: rgb(var(--tint) / 0.2); --track: rgb(var(--tint) / 0.16);
+  --scene-hue: 150; --scene-chroma: 0.65;
+}
+/* Teal: ready moves to lime, away from the teal fill. */
+[data-theme="teal"] {
+  --ink: #e8fbfb; --quiet: #a6c8c9; --dim: #6f8f90;
+  --tint: 160 230 230; --tint-hi: 200 245 245;
+  --fill: #8ff0ee; --fill-rgb: 143 240 238;
+  --accent: #5fd6d6; --accent-hi: #8de6e6; --pressed: 60 170 175; --button: 130 205 210;
+  --panel: 10 24 28; --panel-hi: 28 62 70; --deep: 6 14 17; --deeper: 4 10 12;
+  --surface: #10262b; --page: #0a1a1e; --on-accent: #062024; --glow: 235 255 255;
+  --shade-near-1: #6fc4c6; --shade-near-2: #347e82; --shade-near-3: #12302f;
+  --shade-head-1: #79cccd; --shade-head-2: #276a6d; --shade-far-1: #2c6e72; --shade-far-2: #0c2224;
+  --shade-glass-1: #effffe; --shade-glass-2: #93eeec; --shade-glass-3: #2a7a7e; --shade-fade: #050f11;
+  --std-warning: 255 185 80; --std-danger: 255 120 110; --std-good: 190 245 110;
+  --by-warning: 255 170 60; --by-danger: 255 70 120; --by-good: 190 245 110;
+  --line: rgb(var(--tint) / 0.2); --track: rgb(var(--tint) / 0.16);
+  --scene-hue: -65; --scene-chroma: 0.75;
+}
+/* High contrast: white on black, with stronger lines. */
+[data-theme="contrast"] {
+  --ink: #ffffff; --quiet: #e2e5ef; --dim: #aab0c2;
+  --tint: 235 238 255; --tint-hi: 255 255 255;
+  --fill: #ffffff; --fill-rgb: 255 255 255;
+  --accent: #ffffff; --accent-hi: #dfe6ff; --pressed: 200 210 255; --button: 200 210 255;
+  --panel: 0 0 0; --panel-hi: 30 30 40; --deep: 0 0 0; --deeper: 0 0 0;
+  --surface: #0d0d12; --page: #000000; --on-accent: #000000; --glow: 150 220 255; /* Not white: the fill is. */
+  --shade-near-1: #c8c8d0; --shade-near-2: #6e6e7a; --shade-near-3: #26262e;
+  --shade-head-1: #d0d0d8; --shade-head-2: #4a4a55; --shade-far-1: #55555f; --shade-far-2: #16161b;
+  --shade-glass-1: #ffffff; --shade-glass-2: #c8d2ff; --shade-glass-3: #4a5080; --shade-fade: #000000;
+  --std-warning: 255 214 10; --std-danger: 255 95 85; --std-good: 80 240 140;
+  --line: rgb(var(--tint) / 0.45); --track: rgb(var(--tint) / 0.3);
+  --scene-chroma: 0.2; --scene-light: 0.7;
+}
+/* Dark: a plain dark mode, neutral greys with one blue for the buttons. */
+[data-theme="dark"] {
+  --ink: #ececee; --quiet: #b2b4b8; --dim: #85878c;
+  --tint: 200 202 208; --tint-hi: 232 234 238;
+  --fill: #dcdde0; --fill-rgb: 220 221 224;
+  --accent: #8ab4f8; --accent-hi: #aac8fa; --pressed: 90 140 230; --button: 160 170 190;
+  --panel: 30 31 34; --panel-hi: 58 60 66; --deep: 20 21 23; --deeper: 15 15 17;
+  --surface: #26272b; --page: #141517; --on-accent: #141517; --glow: 170 200 255;
+  --shade-near-1: #a9abb1; --shade-near-2: #5d6067; --shade-near-3: #25272b;
+  --shade-head-1: #b1b3b9; --shade-head-2: #484a50; --shade-far-1: #4c4e54; --shade-far-2: #18191c;
+  --shade-glass-1: #f4f6fa; --shade-glass-2: #aec8f5; --shade-glass-3: #4a6290; --shade-fade: #0c0c0e;
+  --std-warning: 255 200 70; --std-danger: 242 139 130; --std-good: 129 201 149;
+  --line: rgb(var(--tint) / 0.18); --track: rgb(var(--tint) / 0.14);
+  --scene-chroma: 0.12; --scene-light: 0.85;
+}
+/* Colourful: the dark greys with a colour for each group, kept to cyan, blue and violet, away
+   from the alert colours. */
+[data-theme="vivid"] {
+  --ink: #eef0f6; --quiet: #b6bacb; --dim: #868aa0;
+  --tint: 190 196 230; --tint-hi: 225 228 250;
+  --fill: #6fd8ff; --fill-rgb: 111 216 255;
+  --shield-rgb: 111 216 255; --craft-rgb: 232 236 248; --vital-rgb: 125 160 255; --fuel-rgb: 190 140 255;
+  --accent: #c3a6ff; --accent-hi: #d6c2ff; --pressed: 140 105 240; --button: 175 165 230;
+  --panel: 28 29 36; --panel-hi: 56 58 74; --deep: 19 20 25; --deeper: 14 14 18;
+  --surface: #25262f; --page: #131419; --on-accent: #131419; --glow: 255 255 255;
+  --shade-near-1: #9ea6c8; --shade-near-2: #565d80; --shade-near-3: #23263a;
+  --shade-head-1: #a8afd0; --shade-head-2: #444a6a; --shade-far-1: #474d6e; --shade-far-2: #161825;
+  --shade-glass-1: #f2fbff; --shade-glass-2: #8fe2ff; --shade-glass-3: #3a6c99; --shade-fade: #0b0b10;
+  --std-warning: 255 201 92; --std-danger: 255 120 100; --std-good: 150 240 130;
+  --rg-warning: 255 222 70; --rg-danger: 255 110 60; --rg-good: 255 255 255;
+  --by-warning: 255 170 60; --by-danger: 255 70 120; --by-good: 190 245 110;
+  --line: rgb(var(--tint) / 0.18); --track: rgb(var(--tint) / 0.14);
+  --scene-chroma: 1.3;
+}
+/* Alert colours, from the theme: --std-* standard, --rg-* for red-green colour blindness
+   (deuteranopia, protanopia), --by-* for blue-yellow (tritanopia). Each set stays apart from the
+   theme's fill. The blue theme's sets are every theme's default (:root always matches). */
+:root, [data-alerts="standard"] { --warning-rgb: var(--std-warning); --danger-rgb: var(--std-danger); --good-rgb: var(--std-good); }
+[data-alerts="redgreen"] { --warning-rgb: var(--rg-warning); --danger-rgb: var(--rg-danger); --good-rgb: var(--rg-good); }
+[data-alerts="blueyellow"] { --warning-rgb: var(--by-warning); --danger-rgb: var(--by-danger); --good-rgb: var(--by-good); }
+:root, [data-theme], [data-alerts] { --warning: rgb(var(--warning-rgb)); --danger: rgb(var(--danger-rgb)); --good: rgb(var(--good-rgb)); }
+/* The shading of the ship and player pictures (index.html keeps the blue theme's as a fallback). */
+#shade-near stop:nth-child(1) { stop-color: var(--shade-near-1); }
+#shade-near stop:nth-child(2) { stop-color: var(--shade-near-2); }
+#shade-near stop:nth-child(3) { stop-color: var(--shade-near-3); }
+#shade-head stop:nth-child(1) { stop-color: var(--shade-head-1); }
+#shade-head stop:nth-child(2) { stop-color: var(--shade-head-2); }
+#shade-far stop:nth-child(1) { stop-color: var(--shade-far-1); }
+#shade-far stop:nth-child(2) { stop-color: var(--shade-far-2); }
+#shade-glass stop:nth-child(1) { stop-color: var(--shade-glass-1); }
+#shade-glass stop:nth-child(2) { stop-color: var(--shade-glass-2); }
+#shade-glass stop:nth-child(3) { stop-color: var(--shade-glass-3); }
+#shade-fade stop { stop-color: var(--shade-fade); }
+/* "Change with my ship": the new colours fade in when boarding. Gradients change at once. */
+:root.theme-fade, :root.theme-fade *, :root.theme-fade *::before, :root.theme-fade *::after {
+  transition: color 0.8s, background-color 0.8s, border-color 0.8s, fill 0.8s, stroke 0.8s, stop-color 0.8s, box-shadow 0.8s !important; }
+
+* { box-sizing: border-box; }
+[hidden], .empty { display: none !important; }
+/* In the page for screen readers, out of sight. */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The scenes are still pictures behind see-through panels. A live blur would cost GPU time
+   next to the game. */
+body {
+  margin: 0;
+  height: 100vh;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow: hidden;
+  color: var(--ink);
+  /* The player's own backgrounds come in as --scene-*, the deck's own in the theme's colours as
+     --tinted-* (pictures.js); without either, the deck's own as drawn. */
+  background: var(--page) var(--scene-flight, var(--tinted-flight, url(scenes/flight.svg))) center / cover;
+  font: 1rem/1.35 Bahnschrift, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body[data-context="OnFoot"] { background-image: var(--scene-onfoot, var(--tinted-onfoot, url(scenes/onfoot.svg))); }
+body[data-context="Eva"] { background-image: var(--scene-eva, var(--tinted-eva, url(scenes/eva.svg))); }
+body[data-context="Mining"] { background-image: var(--scene-mining, var(--tinted-mining, url(scenes/mining.svg))); }
+
+h1, h2, p, dl, dd, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+h1 { font-size: 1.4rem; font-weight: 600; }
+h2 { font-size: 1rem; font-weight: 400; color: var(--quiet); }
+h2 span { float: right; }
+/* Units are drawn smaller and quieter than the numbers they follow. */
+.unit { margin-left: 0.25em; font-size: 0.78em; color: var(--quiet); }
+:is([data-level]:not([data-level=""]), [data-callout]:not([data-callout=""])) > .unit { color: inherit; opacity: 0.8; }
+.icon { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.panel, dialog {
+  border: 1px solid var(--line);
+  border-top-color: rgb(var(--tint-hi) / 0.42);
+  border-radius: 0.9rem;
+  background: linear-gradient(165deg, rgb(var(--panel-hi) / 0.95), rgb(var(--panel) / 0.95) 40%);
+  padding: 0.75rem 1rem;
+}
+/* The scene shows through the panel with the ship or the player. */
+.panel.window { position: relative; background: linear-gradient(rgb(var(--panel) / 0.5), rgb(var(--panel) / 0.18) 35%, rgb(var(--panel) / 0.62)); }
+
+button, input, select {
+  font: inherit;
+  color: var(--ink);
+  min-height: 2.75rem;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: rgb(var(--button) / 0.16);
+}
+input, select { background: rgb(var(--deeper) / 0.6); width: 100%; }
+option { background: var(--surface); }
+button { cursor: pointer; }
+button:hover { background: rgb(var(--button) / 0.3); }
+button:active { background: rgb(var(--button) / 0.45); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.primary:hover { background: var(--accent-hi); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+[data-level="warning"] { color: var(--warning); }
+[data-level="danger"], [data-level="critical"] { color: var(--danger); }
+[data-level="good"] { color: var(--good); }
+/* Critical readings blink, unless the player asks for less motion. */
+[data-level="critical"] { animation: critical 1s step-end infinite; }
+@keyframes critical { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { [data-level="critical"] { animation: none; } }
+[data-level="off"] { color: var(--dim); }
+
+/* Header */
+header { display: grid; grid-template-columns: 1fr auto 1.3fr; align-items: center; gap: 1rem; text-shadow: 0 1px 4px rgb(var(--deep)); }
+.link, .place p, .state p { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.place { min-width: 0; line-height: 1.2; }
+.state { min-width: 0; line-height: 1.2; text-align: right; }
+.state p { justify-content: flex-end; }
+.place > *, .place p > *, .state p > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link { justify-content: flex-end; gap: 0.5rem; }
+#contexts { display: flex; gap: 0.25rem; padding: 0.2rem; border-radius: 0.8rem; background: rgb(var(--panel) / 0.7); }
+#contexts li { display: flex; border-radius: 0.6rem; color: var(--quiet); }
+#contexts button { display: flex; align-items: center; gap: 0.4rem; min-height: 0; padding: 0.45rem 0.7rem; border: 0; border-radius: inherit; background: none; color: inherit; white-space: nowrap; }
+#contexts button:hover { background: rgb(var(--button) / 0.2); }
+#contexts li:has(> [aria-current]) { background: var(--accent); color: var(--on-accent); text-shadow: none; }
+#contexts li.live { box-shadow: inset 0 0 0 1px var(--accent); color: var(--ink); }
+#crimestat { flex: none; }
+/* The connection button carries the status on a small line above its label. */
+#change { min-width: 10.5rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.05rem; padding-block: 0.2rem; line-height: 1.15; background: rgb(var(--panel) / 0.7); flex: none; }
+#change small { display: flex; gap: 0.4rem; font-size: 0.8rem; color: var(--quiet); white-space: nowrap; }
+#change:disabled { opacity: 1; cursor: default; }
+#change-label:empty { display: none; }
+#change-label { white-space: nowrap; }
+.tag { padding: 0.1rem 0.5rem; border: 1px solid currentColor; border-radius: 0.4rem; background: rgb(var(--panel) / 0.7); font-size: 0.9rem; flex: none; }
+#mock-tag { color: var(--warning); }
+
+/* Connect */
+#connect { width: min(29rem, 100%); margin: auto; display: grid; gap: 0.6rem; padding: 1.5rem; }
+#connect h2 { font-size: 1.25rem; color: var(--ink); }
+#connect p { color: var(--quiet); }
+#connect .row { display: flex; gap: 0.6rem; }
+#connect #problem { color: var(--danger); }
+#connect .check { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+#connect .check input { flex: none; width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
+#connect .check:has(input:disabled) { color: var(--quiet); }
+#settings-dialog .check:has(input:disabled) { color: var(--dim); }
+#passphrase:disabled { opacity: 0.5; }
+#problem:empty { display: none; }
+#replay-row { display: grid; gap: 0.6rem; }
+#replay { flex: none; }
+
+/* Slim lines: the tracked mission, and the performance while the game sends its debug information. */
+.strip { display: flex; align-items: baseline; gap: 0 1rem; padding: 0.25rem 1rem; border-radius: 0.6rem; font-size: 0.9rem; }
+.strip h2 { font-size: inherit; color: var(--ink); }
+.strip dl { display: flex; gap: 1rem; min-width: 0; }
+.strip dl div { gap: 0.35rem; align-items: baseline; white-space: nowrap; }
+.strip dd { font-size: 1rem; text-align: left; }
+#mission > * { flex: none; }
+#mission { position: relative; }
+#mission:not([data-time-left=""], :not([data-time-left]))::after { content: ""; position: absolute; left: 1rem; right: 1rem; bottom: 0.15rem; height: 2px; border-radius: 1px; background: var(--accent); opacity: 0.7; transform-origin: left; transform: scaleX(var(--time-left, 0)); }
+#mission[data-time-left="warning"]::after { background: var(--warning); opacity: 1; }
+#mission[data-time-left="danger"]::after { background: var(--danger); opacity: 1; }
+#mission > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#mission-title { flex: 0 3 auto !important; min-width: 6rem; color: var(--quiet); }
+#mission-objective { flex: 1 1 0 !important; font-size: 1rem; }
+#stats { flex-wrap: wrap; }
+#stats dl:last-child { flex: 1; }
+#stats dl:last-child div:last-child { flex: 1; min-width: 0; }
+#stats dd { overflow: hidden; text-overflow: ellipsis; }
+/* A long shard ID loses its start, because the last digits tell shards apart. */
+#stats dl:last-child div:last-child dd { direction: rtl; }
+
+/* Deck: what you steer by on the left, the ship or player in the middle, its systems on the right. */
+main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1.35fr 1fr; gap: 0.75rem; overflow: auto; }
+/* In the title row of the middle panel, where the eye goes first and nothing else is drawn. One line,
+   so nothing moves: a message that does not fit is cut short, and its title has all of it. */
+#banner { position: absolute; z-index: 2; top: 0.5rem; left: 50%; transform: translateX(-50%); max-width: 50%; display: flex; gap: 0.4rem; pointer-events: none; }
+#banner li { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.1rem 0.7rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; text-align: center; box-shadow: 0 0 0.8rem rgb(var(--deep) / 0.8); }
+#banner li:not([data-level]), #banner li[data-level=""] { color: var(--ink); }
+#paused { flex: none; }
+#critical { flex-shrink: 100; } /* Cut the list of critical readings short first, then a long event. */
+#sink-rate { flex: none; } /* Short; always whole. */
+/* A hit: the ship or player picture flashes red for a moment. */
+.picture.hit .craft { animation: hit-flash 0.7s ease-out; }
+@keyframes hit-flash { from { color: var(--danger); filter: drop-shadow(0 0 0.5rem var(--danger)) drop-shadow(0 0 1.4rem var(--danger)); } }
+@media (prefers-reduced-motion: reduce) { .picture.hit .craft { animation-duration: 0.35s; } }
+/* Red alert: a red glow around the whole window, steady while the alert is up, pulsing while hits
+   land. Only its opacity changes, so the game's GPU time is spared. Clicks pass through. */
+body::after { content: ''; position: fixed; inset: 0; z-index: 10; pointer-events: none; opacity: 0; transition: opacity 0.6s; will-change: opacity;
+  box-shadow: inset 0 0 0 0.3rem rgb(255 70 50), inset 0 0 1.2rem 0.4rem rgb(255 50 40 / 0.8), inset 0 0 6rem 1rem rgb(255 40 30 / 0.45); }
+body[data-combat="red"]::after { opacity: 0.6; }
+body[data-combat="fire"]::after { opacity: 1; animation: red-pulse 0.9s ease-in-out infinite alternate; }
+@keyframes red-pulse { from { opacity: 1; } to { opacity: 0.6; } }
+@media (prefers-reduced-motion: reduce) { body[data-combat="fire"]::after { animation: none; } }
+#assist-values { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 1rem; }
+#assist-values :is(dt, dd) { white-space: nowrap; }
+/* In a narrow window a label is shortened before its value. */
+#assist-values dt { min-width: 0; overflow: hidden; }
+#assist-values dt span { overflow: hidden; text-overflow: ellipsis; }
+#assist-values dd { flex: none; }
+.window:not(:has(.hull)) #banner { max-width: 72%; } /* The player panel has no hull reading on the right. */
+#heading { float: right; margin-top: 1.4rem; font-size: 1.6rem; line-height: 1; color: var(--quiet); }
+#phase { margin-left: 0.4rem; color: var(--quiet); font-weight: normal; }
+#phase[data-level="warning"] { color: var(--warning); }
+.column { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
+.column .panel { display: flex; flex-direction: column; gap: 0.5rem; flex: none; }
+.column .panel.grow { flex: 1 0 auto; }
+.column .panel.shrink { flex: 1 1 0; min-height: 8.5rem; }
+.spread { flex: 1; align-content: space-evenly; }
+#waiting { grid-column: 1 / -1; margin: auto; padding: 1.5rem; }
+.picture { flex: 1 1 0; min-height: 13rem; width: 100%; }
+
+.hero { position: relative; font-size: 4.6rem; line-height: 1; font-stretch: 85%; }
+.hero small { margin-left: -0.6rem; font-size: 1.2rem; color: var(--quiet); }
+/* The balance is never cut short; the session change gives way first. */
+#earned { font-size: 0.85rem; color: var(--quiet); }
+#earned[data-level="good"] { color: var(--good); }
+
+/* Trend lines: the last minute, drawn faintly in the gap between a label and its value. */
+.trend { flex: 1 1 0; min-width: 2rem; height: 1.1rem; overflow: visible; }
+.trend path { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.65; }
+.histogram { width: 3.6rem; height: 0.9rem; align-self: center; }
+.histogram path { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; opacity: 0.7; }
+/* The session summary's time split: a thin segmented bar and its legend, one colour per part of the game, in a fixed order, chosen to stay apart on the dark panels. */
+#session-summary .activity { padding-top: 0; }
+.activity [role="img"] { display: flex; gap: 2px; height: 8px; margin: 0.1rem 0 0.4rem; }
+.activity i { min-width: 2px; border-radius: 4px; background: var(--part); }
+.activity ul { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; list-style: none; font-size: 0.9rem; color: var(--quiet); }
+.activity li::before { content: ""; display: inline-block; width: 0.6rem; height: 0.6rem; margin-right: 0.4rem; border-radius: 2px; background: var(--part); }
+[data-part="flight"] { --part: #338ced; }
+[data-part="on_foot"] { --part: #e76624; }
+[data-part="eva"] { --part: #00a888; }
+[data-part="mining"] { --part: #d28e05; }
+[data-part="salvage"] { --part: #e24d8b; }
+[data-part="gunner"] { --part: #0aac23; }
+[data-part="menu"] { --part: #9887ef; }
+.trend path.zero { stroke: var(--dim); stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.6; }
+.hero .trend { position: absolute; right: 0; bottom: 0.1rem; width: 30%; height: 1.4rem; }
+
+dl { display: grid; gap: 0.3rem; }
+dl div { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; min-width: 0; }
+dt { display: flex; align-items: center; gap: 0.5rem; color: var(--quiet); }
+dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
+.pairs { grid-template-columns: 1fr 1fr; gap: 0.3rem 2rem; }
+.chips { grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.5rem; }
+.chips div { flex-direction: column; gap: 0; padding: 0.3rem 0.1rem; border-radius: 0.5rem; background: rgb(var(--deep) / 0.5); }
+.chips dt { font-size: 0.9rem; gap: 0.35rem; white-space: nowrap; }
+.chips dd { font-size: 1.05rem; text-align: center; overflow-wrap: normal; white-space: nowrap; }
+/* Pilot chips: icons only, and a fill from the bottom with the level behind the number. */
+#pilot-values { gap: 0.4rem; }
+#pilot-values dt span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#pilot-values dt { justify-content: center; }
+#pilot-values .level-fill { position: relative; overflow: hidden; isolation: isolate; }
+#pilot-values .level-fill::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgb(var(--vital-rgb) / 0.16); transform-origin: bottom; transform: scaleY(var(--level-fill, 0)); }
+#pilot-values .level-fill:has(> dd[data-level="warning"])::before { background: rgb(var(--warning-rgb) / 0.24); }
+#pilot-values .level-fill:has(> dd:is([data-level="danger"], [data-level="critical"]))::before { background: rgb(var(--danger-rgb) / 0.28); }
+.callouts { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.callouts div { flex-direction: column; gap: 0; padding: 0.5rem; border-radius: 0.5rem; background: rgb(var(--deep) / 0.6); }
+.callouts dd { font-size: 1.6rem; }
+
+.bars { display: grid; gap: 0.45rem; }
+.bar { display: grid; grid-template-columns: auto 1fr auto; gap: 0.15rem 0.5rem; align-items: center; }
+.bar output { font-size: 1.2rem; }
+.bar .reading { display: flex; align-items: baseline; gap: 0.6rem; }
+.bar .reading small { color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }
+.track { grid-column: 1 / -1; position: relative; height: 0.5rem; border-radius: 0.25rem; background: var(--track); overflow: hidden; }
+/* The fill snaps down and glides up; the trail shows what a big drop took. Only transforms
+   change, so the browser animates them without laying the page out again. */
+.track :is(i, b) { position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); }
+#pilot-values, #vital-bars { --bar: rgb(var(--vital-rgb)); }
+#supply-bars, #jump-values { --bar: rgb(var(--fuel-rgb)); }
+.track i { background: var(--bar, var(--fill)); transition: transform 150ms ease-out; }
+.track b { background: rgb(var(--danger-rgb) / 0.6); transition: transform 450ms ease-in; }
+.track u { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; }
+.track u.warning { background: rgb(var(--warning-rgb) / 0.7); }
+.track u.danger { background: rgb(var(--danger-rgb) / 0.75); }
+@media (prefers-reduced-motion: reduce) { .track :is(i, b) { transition: none !important; } }
+#vital-bars .bar { font-size: 1.15rem; }
+#vital-bars output { font-size: 2.6rem; line-height: 1.1; }
+#vital-bars .icon { width: 1.8em; height: 1.8em; }
+#vital-bars .track { height: 0.9rem; border-radius: 0.45rem; }
+[data-level="warning"] .track i { background: var(--warning); }
+:is([data-level="danger"], [data-level="critical"]) .track i { background: var(--danger); }
+
+/* Ship and player pictures */
+.hull { position: absolute; top: 0.6rem; right: 1rem; display: flex; align-items: baseline; gap: 0.5rem; }
+.hull span { color: var(--quiet); }
+.hull output { font-size: 2.6rem; line-height: 1; }
+#alerts { position: absolute; top: 2.4rem; left: 1rem; display: grid; gap: 0.3rem; justify-items: start; }
+#alerts li { display: flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.6rem; border-radius: 0.5rem; background: var(--danger); color: var(--on-accent); }
+#alerts li[data-level="warning"] { background: var(--warning); }
+.picture path, .picture circle { stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.shades { position: absolute; }
+.picture .fade { fill: url(#shade-fade); }
+.picture .near { fill: url(#shade-near); stroke: currentColor; stroke-width: 1.5; }
+.picture circle.near { fill: url(#shade-head); }
+.picture .far { fill: url(#shade-far); stroke: currentColor; stroke-width: 1.2; }
+.picture .glass { fill: url(#shade-glass); stroke: none; }
+.picture .detail { fill: none; stroke: currentColor; stroke-width: 1; opacity: 0.5; }
+.picture .craft { color: rgb(var(--craft-rgb)); filter: drop-shadow(0 0 3px currentColor); }
+.picture .craft[data-level="warning"] { color: var(--warning); }
+.picture .craft:is([data-level="danger"], [data-level="critical"]) { color: var(--danger); }
+#shield-map .base, #shield-map .face { fill: none; vector-effect: none; stroke-width: 9; stroke-linecap: round; }
+#shield-map .base { stroke: rgb(var(--tint) / 0.22); }
+#shield-map .face { stroke: rgb(var(--shield-rgb)); }
+#shield-map [data-level="warning"] .face { stroke: var(--warning); }
+#shield-map :is([data-level="danger"], [data-level="critical"]) .face { stroke: var(--danger); }
+#shield-map .face.hit { animation: shield-hit 0.5s ease-out; }
+@keyframes shield-hit { from { stroke: rgb(var(--glow)); filter: drop-shadow(0 0 3px rgb(var(--glow))) drop-shadow(0 0 8px rgb(var(--shield-rgb) / 0.8)); } }
+@media (prefers-reduced-motion: reduce) { #shield-map .face.hit { animation-duration: 0.25s; } }
+#shield-map text { paint-order: stroke; stroke: rgb(var(--deep) / 0.85); stroke-width: 5px; stroke-linejoin: round; fill: currentColor; text-anchor: middle; dominant-baseline: middle; font-size: 17px; }
+#shield-map .caption { fill: var(--quiet); font-size: 12px; }
+
+/* The legs move for as long as the game reports that the gear is moving. */
+.gear { position: absolute; left: 1rem; bottom: 4.9rem; display: flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.5rem; border-radius: 0.6rem; background: rgb(var(--deep) / 0.75); color: var(--quiet); }
+.gear svg { width: 1.9rem; fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
+.gear span { font-size: 0.9rem; color: var(--quiet); }
+.gear .legs { transform: scaleY(0); transform-origin: 24px 11px; transition: transform 0.3s; }
+.gear[data-gear="Down"] { color: var(--good); }
+.gear[data-gear="Down"] .legs { transform: none; }
+.gear:is([data-gear="Lowering"], [data-gear="Raising"]) { color: var(--warning); }
+.gear:is([data-gear="Lowering"], [data-gear="Raising"]) .legs { transform: scaleY(0.5); animation: gear 1.4s ease-in-out infinite; }
+.gear[data-gear="Raising"] .legs { animation-direction: reverse; }
+@keyframes gear { from { transform: scaleY(0); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .gear .legs { animation: none !important; transition: none; } }
+
+/* Quantum travel */
+.jump { grid-template-columns: 1fr auto; gap: 1.5rem; }
+.jump div { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; }
+.jump dd { font-size: 1.9rem; line-height: 1.2; text-align: left; }
+.jump dd[data-level="off"] { font-size: 1.2rem; line-height: 1.9; }
+.jump div:last-child, .jump div:last-child dd { align-items: flex-end; text-align: right; }
+/* Fills as the jump goes. It sits in the gap below, so it takes no room and nothing moves. */
+#jump-values { position: relative; }
+#jump-values[data-progress="on"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -0.35rem; height: 0.25rem; border-radius: 0.125rem; background: linear-gradient(var(--bar), var(--bar)) left / calc(var(--progress, 0) * 100%) 100% no-repeat, var(--track); }
+
+/* The panel that follows the operator mode. One height for all views keeps the ship still. */
+.mode-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+#mode-tabs { display: flex; gap: 0.25rem; }
+/* Ready to jump: a slow glow, unlike the hard blink of a critical reading. Glow only, so nothing moves.
+   The glow on the text stays still; a soft light behind it pulses, and only its opacity changes, so
+   the browser animates it without repainting every frame, next to the game. */
+#quantum-values dd[data-level="good"] { position: relative; isolation: isolate; font-weight: 600; text-shadow: 0 0 0.5rem rgb(var(--good-rgb) / 0.6); }
+#quantum-values dd[data-level="good"]::after { content: ""; position: absolute; inset: -0.3rem -0.6rem; z-index: -1; border-radius: 0.6rem; background: radial-gradient(closest-side, rgb(var(--good-rgb) / 0.32), rgb(var(--good-rgb) / 0)); opacity: 0; will-change: opacity; animation: ready 1.8s ease-in-out infinite; }
+@keyframes ready { 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { #quantum-values dd[data-level="good"]::after { animation: none; opacity: 0.6; } }
+#mode-title { flex: none; white-space: nowrap; } /* Never two lines: the panel would grow and the ship would move. */
+/* Jump alerts, between the title and the tabs: one line, no taller than the tabs, so nothing moves. */
+#qt-alert { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.05rem 0.55rem; font-size: 0.95rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; line-height: 1.5; }
+#qt-alert:not([data-level]), #qt-alert[data-level=""] { color: var(--ink); }
+#mode-tabs button { min-height: 1.9rem; padding: 0.1rem 0.8rem; font-size: 0.9rem; }
+#mode-tabs .cycle { padding: 0.1rem 0.6rem; }
+#mode-tabs button:disabled { cursor: default; opacity: 1; }
+#mode-tabs [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.view { min-height: 7.6rem; display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; }
+.view > p { font-size: 0.9rem; color: var(--quiet); }
+.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.4rem, 1fr)); gap: 0.4rem; }
+.controls button { min-height: 2.4rem; padding: 0.2rem; font-size: 0.9rem; line-height: 1.1; }
+.controls p { grid-column: 1 / -1; color: var(--quiet); }
+
+/* Systems */
+.column .panel:has(+ .panel.empty) { flex: 1 0 auto; }
+#systems { flex: 1; align-content: stretch; }
+.systems { display: grid; align-content: start; }
+.systems li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.6rem; padding: 0.22rem 0; border-top: 1px solid rgb(var(--tint) / 0.1); }
+.systems li:first-child { border-top: 0; }
+.systems li span { min-width: 0; overflow-wrap: anywhere; }
+#weapon-list { flex: 1 1 0; overflow: auto; }
+
+/* Actions */
+footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
+footer.panel { padding-top: 0.5rem; }
+.bar-head { display: flex; align-items: center; gap: 1rem; }
+.bar-head button { min-height: 2.2rem; padding-block: 0.2rem; }
+/* The buttons keep their size; notices shorten instead, so the row never runs past the window. */
+.bar-head > :is(button, h2, #record-time) { flex: none; white-space: nowrap; }
+#record-time { color: var(--danger); }
+#result { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Notices from the game's log: in this row, which holds no readings, then they fade away. */
+#toasts { display: flex; gap: 0.5rem; min-width: 0; flex: 0 1 auto; margin: 0; padding: 0; list-style: none; }
+#toasts li { min-width: 0; max-width: 24rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.15rem 0.7rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; transition: opacity 0.6s; animation: toast-in 0.3s ease-out; }
+#toasts li:not([data-level]), #toasts li[data-level=""] { color: var(--ink); }
+#toasts li.out { opacity: 0; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(0.4rem); } }
+@media (prefers-reduced-motion: reduce) { #toasts li { animation-name: toast-fade; } }
+@keyframes toast-fade { from { opacity: 0; } }
+#refinery { flex: none; border-color: currentColor; }
+#refinery-count { display: inline-block; min-width: 1.4em; margin-left: 0.3rem; padding: 0 0.35rem; border-radius: 0.6rem; background: var(--good); color: var(--on-accent); text-align: center; }
+#sessions { width: min(64rem, 94vw); height: min(46rem, 92vh); }
+.sessions { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(12rem, 17rem) 1fr; gap: 1rem; }
+#session-list { overflow: auto; margin: 0; padding: 0; list-style: none; display: grid; align-content: start; gap: 0.35rem; }
+#session-list button { width: 100%; display: flex; justify-content: space-between; gap: 0.5rem; text-align: left; }
+#session-list button[aria-pressed="true"] { border-color: var(--accent); background: rgb(var(--pressed) / 0.25); }
+#session-list span { flex: 1; }
+#session-list small { color: var(--quiet); white-space: nowrap; }
+#session-summary { overflow: auto; padding-right: 0.5rem; }
+#session-summary h3 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+#session-summary h3 + dl, #session-summary .timeline { margin: 0 0 1rem; }
+#session-summary dl div { display: grid; grid-template-columns: 10rem 1fr; gap: 0.75rem; padding: 0.25rem 0; border-bottom: 1px solid rgb(255 255 255 / 0.06); }
+#session-summary dt { color: var(--quiet); }
+#session-summary dd { margin: 0; text-align: left; }
+.timeline { padding: 0; list-style: none; }
+.timeline li { display: grid; grid-template-columns: 4.5rem 1fr; gap: 0.75rem; padding: 0.15rem 0; }
+.timeline time { color: var(--quiet); font-variant-numeric: tabular-nums; text-align: right; }
+#sessions-problem:empty { display: none; }
+#delete-session[data-level="danger"] { border-color: var(--danger); }
+#refinery-dialog { height: fit-content; max-height: min(40rem, 90vh); }
+#contracts { flex: none; align-self: center; min-height: 1.9rem; padding: 0.1rem 0.8rem; font-size: 0.9rem; }
+#contracts-dialog { height: fit-content; max-height: 90vh; width: min(46rem, 94vw); }
+#contracts-dialog .note { margin: 0; color: var(--quiet); }
+#contracts-list { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
+#contracts-list > li { padding: 0.6rem 0; border-bottom: 1px solid rgb(255 255 255 / 0.08); }
+#contracts-list .head { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+#contracts-list .head strong { flex: 1; min-width: 0; }
+#contracts-list .head time { color: var(--quiet); white-space: nowrap; }
+#contracts-list > li[data-tracked] .head strong { color: var(--accent); }
+#contracts-list > li[data-ended] { color: var(--quiet); }
+#contracts-list ul { margin: 0.1rem 0 0; padding: 0 0 0 0.25rem; list-style: none; }
+#contracts-list ul li { display: flex; gap: 0.5rem; padding: 0.15rem 0; }
+#contracts-list ul li::before { content: '○' / ''; flex: none; width: 1rem; color: var(--quiet); }
+#contracts-list ul li[data-state="complete"] { color: var(--quiet); }
+#contracts-list ul li[data-state="complete"]::before { content: '✓' / ''; color: var(--good); }
+#contracts-list ul li[data-state="withdrawn"] { color: var(--quiet); text-decoration: line-through; }
+#contracts-list ul li[data-state="withdrawn"]::before { content: '–' / ''; }
+#contracts-list ul li[data-current]::before { content: '●' / ''; color: var(--accent); }
+#contracts-list p { margin: 0.1rem 0 0 0.25rem; color: var(--quiet); }
+#contracts-list .head input[type="checkbox"] { flex: none; width: 1.25rem; height: 1.25rem; min-height: 1.25rem; accent-color: var(--accent); }
+#contracts-list ul li small { flex: none; margin-left: auto; padding-left: 0.75rem; color: var(--accent); white-space: nowrap; }
+#contracts-list .cargo { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.75rem; margin: 0.2rem 0 0.1rem 0.25rem; font-size: 0.9rem; }
+#contracts-list .cargo label { display: inline-flex; align-items: center; gap: 0.4rem; }
+#contracts-list .cargo select, #contracts-list .cargo input, #cargo-plan select { width: auto; min-height: 1.9rem; padding: 0.1rem 0.4rem; }
+#contracts-list .cargo input { width: 6rem; }
+#contracts-list .quiet, #cargo-plan .quiet { color: var(--quiet); }
+#cargo-plan { flex: none; padding: 0.6rem 0.75rem; border: 1px solid rgb(255 255 255 / 0.12); border-radius: 0.6rem; background: rgb(var(--panel) / 0.5); }
+#cargo-plan h3 { margin: 0 0 0.3rem; font-size: 1rem; color: var(--ink); }
+#cargo-plan p { margin: 0.15rem 0; }
+#cargo-plan .total { font-weight: 600; }
+#cargo-plan .boxes { color: var(--accent); }
+#cargo-plan .warning { color: var(--warning); }
+#cargo-plan .fit { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid rgb(255 255 255 / 0.1); }
+#cargo-plan .verdict { font-weight: 600; }
+#cargo-plan .verdict[data-level="good"] { color: var(--good); }
+#cargo-plan .verdict[data-level="danger"] { color: var(--danger); }
+#settings, #incidents { padding: 0.4rem 0.45rem; }
+#settings .icon, #incidents .icon { display: block; width: 1.35rem; height: 1.35rem; }
+#incidents { position: relative; }
+#incidents-new { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--danger); color: var(--on-accent); font-weight: 600; font-size: 0.7rem; line-height: 1.1rem; }
+#incidents-dialog { height: min(44rem, 92vh); width: min(52rem, 94vw); }
+#incidents-dialog .note, #incidents-result { margin: 0; color: var(--quiet); }
+#incidents-dialog .filter { display: flex; align-items: center; gap: 0.6rem; }
+#incidents-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
+#incidents-list > li { padding: 0.6rem 0 0.6rem 0.75rem; border-bottom: 1px solid rgb(255 255 255 / 0.08); border-left: 3px solid var(--warning); }
+#incidents-list > li[data-level="danger"] { border-left-color: var(--danger); }
+#incidents-list > li.none { border-left: 0; padding-left: 0; color: var(--quiet); }
+#incidents-list .head { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
+#incidents-list .head strong { flex: 1; min-width: 0; }
+#incidents-list .head time, #incidents-list .where { color: var(--quiet); white-space: nowrap; }
+#incidents-list .where { margin: 0; white-space: normal; }
+#incidents-list ul { margin: 0.2rem 0 0; padding: 0; list-style: none; }
+#incidents-list ul li { display: flex; gap: 0.75rem; padding: 0.15rem 0; }
+#incidents-list ul time { flex: none; color: var(--quiet); font-variant-numeric: tabular-nums; }
+#incidents-list ul span { flex: 1; min-width: 0; }
+#incidents-list ul small { display: block; color: var(--quiet); }
+#incidents-list ul .source { flex: none; color: var(--quiet); font-size: 0.8rem; }
+#incidents-list li[data-kind="crime_against_you"] > span:not(.source), #incidents-list li[data-kind="died"] > span:not(.source) { color: var(--danger); }
+#settings-dialog { height: min(39rem, 92vh); }
+:is(#settings-tabs, #picker-views) { display: flex; gap: 0.25rem; border-bottom: 1px solid rgb(255 255 255 / 0.15); padding-bottom: 0.5rem; }
+:is(#settings-tabs, #picker-views) [aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#settings-dialog [role="tabpanel"]:not([hidden]) { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 0.4rem; }
+#settings-dialog fieldset { margin: 0; padding: 0; border: 0; }
+#settings-dialog legend { padding: 0; color: var(--quiet); }
+#settings-dialog .check { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+#settings-dialog .check input { flex: none; width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
+#settings-dialog .note { margin: 0 0 0.4rem; color: var(--quiet); }
+#sound-volume { margin: 0; padding: 0; accent-color: var(--accent); background: none; border: 0; }
+/* A height just called out: lit for a moment, without changing size, so nothing moves. */
+#flight-values dd[data-callout]:not([data-callout=""]) { color: var(--on-accent); background: var(--accent); border-radius: 0.3rem; box-shadow: 0 0 0 0.25rem var(--accent); }
+#refinery-list { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
+#refinery-list li { display: flex; align-items: center; gap: 1rem; min-height: 2.75rem; border-bottom: 1px solid rgb(255 255 255 / 0.08); }
+#refinery-list span { flex: 1; }
+#refinery-list time { color: var(--quiet); }
+#buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; max-height: 7.6rem; overflow: hidden auto; }
+#buttons p { flex-basis: 100%; color: var(--quiet); }
+.action { display: flex; flex: 1 1 6.8rem; }
+.action.holdable { flex-basis: 9.4rem; } /* Its own width and a narrow hold button, not two buttons' widths. */
+.action button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.15rem; min-height: 3.5rem; padding: 0.3rem 0.4rem; line-height: 1.1; }
+.action .icon { width: 1.5rem; height: 1.5rem; }
+.action small { font-size: 0.75rem; color: var(--quiet); }
+/* A line fills along the bottom while the button is held. */
+.action button.confirm { position: relative; overflow: hidden; border-color: var(--danger); }
+.action button.confirm::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0.25rem; background: var(--danger); transform: scaleX(0); transform-origin: left; }
+.action button.confirm.arming::after { transform: none; transition: transform 1.5s linear; }
+.action button.confirm[data-armed] { background: rgb(var(--danger-rgb) / 0.22); }
+.action button.confirm[data-armed] small { color: var(--danger); }
+.action button:not(:only-child):first-child { border-radius: 0.6rem 0 0 0.6rem; }
+.action button:not(:only-child):last-child { flex: none; border-radius: 0 0.6rem 0.6rem 0; border-left: 0; padding: 0.2rem 0.45rem; font-size: 0.8rem; line-height: 1.05; }
+
+dialog { width: min(40rem, 92vw); height: min(40rem, 90vh); color: var(--ink); background: var(--surface); }
+dialog[open] { display: flex; flex-direction: column; gap: 0.6rem; }
+dialog::backdrop { background: rgb(var(--deeper) / 0.7); }
+dialog h2 { font-size: 1.25rem; color: var(--ink); }
+dialog form { text-align: right; }
+#choices { flex: 1; overflow: auto; }
+#choices h3 { margin: 0.75rem 0 0.25rem; font-size: 1rem; font-weight: 400; color: var(--quiet); }
+#choices label { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
+#choices input { width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
+.pin-order { margin: 0.5rem 0 0; padding: 0; list-style: none; }
+.pin-order li { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem; }
+.pin-order li.absent { color: var(--dim); }
+.pin-order button { min-height: 2rem; padding: 0.1rem 0.7rem; }
+.pin-order button:first-of-type { margin-left: auto; }
+.pin-order button:disabled { opacity: 0.3; cursor: default; }
+#filter-row { display: grid; gap: 0.25rem; }
+#settings-reset[data-armed] { color: var(--warning); border-color: var(--warning); }
+
+/* With both lines, the deck needs a little more height. */
+@media (min-aspect-ratio: 11/10) {
+  :root:has(#mission:not(.empty, [hidden]) + #stats:not(.empty, [hidden])) { font-size: clamp(10px, min(1.25vw, 1.79vh), 30px); }
+}
+
+/* Tall windows: the ship or player across the top, the other two columns below. */
+@media (max-aspect-ratio: 11/10) {
+  :root { font-size: clamp(10px, min(2vw, 1.12vh), 30px); }
+  :root:has(#stats:not(.empty, [hidden])) { font-size: clamp(10px, min(2vw, 1.06vh), 30px); }
+  :root:has(#mission:not(.empty, [hidden])) { font-size: clamp(10px, min(2vw, 1.03vh), 30px); }
+  #stats { display: grid; grid-template-columns: auto 1fr; }
+  header { grid-template-columns: 1fr auto; }
+  #contexts { grid-row: 2; grid-column: 1 / -1; justify-content: center; }
+  main { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(min-content, 1.1fr) minmax(min-content, 1fr); }
+  .centre { grid-row: 1; grid-column: 1 / -1; }
+}
+
+/* Short windows: one slim row of actions, so the deck keeps its height. */
+@media (max-height: 600px) {
+  body:has(.strip:not(.empty, [hidden])) { gap: 0.45rem; padding: 0.5rem 0.75rem; }
+  #mission:not(.empty, [hidden]) + #stats { display: none; } /* Only one line fits. */
+  .action button { flex-direction: row; gap: 0.4rem; min-height: 2.6rem; padding-block: 0.15rem; line-height: 1.05; }
+  #buttons { max-height: 2.7rem; }
+  .action { flex-basis: 8.4rem; }
+  .action.holdable { flex-basis: 10.6rem; }
+}
+
+/* Settings > Art: one line for each of the player's art files. */
+#art-status { display: grid; gap: 0.3rem; margin-block: 0.5rem; }
+#art-status li { display: flex; flex-direction: column; font-size: 0.9rem; }
+#art-status b { font-weight: 600; overflow-wrap: anywhere; }
+#art-status small { color: var(--quiet); }
+#art-status [data-used="no"] b::before { content: "Not used: "; color: var(--warning); font-weight: 400; }
+#art-status [data-used="yes"] b::before { content: "Used: "; color: var(--good); font-weight: 400; }
+#art-status [data-used="waiting"] b::before { content: "Ready: "; color: var(--quiet); font-weight: 400; }
+
+/* The connection error: a toast floating above the bottom edge, so it never moves the layout. */
+#link-problem { position: fixed; z-index: 5; inset: auto 0 1rem; width: fit-content; max-width: min(44rem, calc(100vw - 2rem)); margin: 0 auto; padding: 0.35rem 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--warning); border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); color: var(--warning); font-weight: 600; animation: toast-in 0.3s ease-out; }
+@media (prefers-reduced-motion: reduce) { #link-problem { animation-name: toast-fade; } }
+#art-status .model-side { display: flex; gap: 0.4rem; margin-top: 0.2rem; }
+#art-status .model-side button { min-height: 1.9rem; padding: 0.1rem 0.7rem; font-size: 0.85rem; }
+#art-ship { overflow-wrap: anywhere; }
+/* A PNG, WebP or model picture keeps its own look; a thin edge in the health colour outlines it. */
+.picture .craft image { filter: drop-shadow(0 0 0.8px currentColor) drop-shadow(0 0 0.8px currentColor); }
+
+/* Settings > General > Colours: each choice shows its colours on a strip of its own panel colour. */
+.swatches { display: inline-flex; flex: none; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 0.4rem; background: rgb(var(--panel)); }
+.swatches i { width: 1.1rem; height: 1.1rem; border-radius: 0.25rem; }
+.swatches[data-theme] i:nth-child(1) { background: var(--ink); }
+.swatches[data-theme] i:nth-child(2) { background: var(--fill); }
+.swatches[data-theme] i:nth-child(3) { background: var(--accent); }
+.swatches[data-theme] i:nth-child(4) { background: var(--shade-near-2); }
+.swatches[data-theme="vivid"] i:nth-child(2) { background: rgb(var(--shield-rgb)); }
+.swatches[data-theme="vivid"] i:nth-child(3) { background: rgb(var(--vital-rgb)); }
+.swatches[data-theme="vivid"] i:nth-child(4) { background: rgb(var(--fuel-rgb)); }
+.swatches[data-alerts] i:nth-child(1) { background: var(--good); }
+.swatches[data-alerts] i:nth-child(2) { background: var(--warning); }
+.swatches[data-alerts] i:nth-child(3) { background: var(--danger); }

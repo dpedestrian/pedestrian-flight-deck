@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pedestrian Flight Deck</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-context="Menu">
+  <!-- Shading for the ship and player pictures; style.css applies it by class. Each half is
+       drawn from the middle outwards, so left to right here means middle to side. -->
+  <svg class="shades" width="0" height="0" aria-hidden="true">
+    <linearGradient id="shade-near" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8291dd"/><stop offset="0.45" stop-color="#4a58a3"/><stop offset="1" stop-color="#1d2556"/>
+    </linearGradient>
+    <radialGradient id="shade-head" cx="0.5" cy="0.3" r="0.75">
+      <stop offset="0" stop-color="#8796e0"/><stop offset="1" stop-color="#35428a"/>
+    </radialGradient>
+    <linearGradient id="shade-far" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4688"/><stop offset="1" stop-color="#12183a"/>
+    </linearGradient>
+    <linearGradient id="shade-glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e6edff"/><stop offset="0.45" stop-color="#8fa6ff"/><stop offset="1" stop-color="#3b4ba3"/>
+    </linearGradient>
+    <radialGradient id="shade-fade">
+      <stop offset="0.3" stop-color="#080b1e" stop-opacity="0.6"/><stop offset="1" stop-color="#080b1e" stop-opacity="0"/>
+    </radialGradient>
+  </svg>
+  <header>
+    <div class="place">
+      <h1 id="title">Pedestrian Flight Deck</h1>
+      <p><span id="location"></span> <span id="armistice" class="tag" hidden>Armistice zone</span> <span id="crimestat" class="tag" hidden></span></p>
+    </div>
+    <ul id="contexts" aria-label="Current mode">
+      <li data-mode="OnFoot" data-icon="person"><button type="button">On foot</button></li>
+      <li data-mode="Eva" data-icon="helmet"><button type="button">EVA</button></li>
+      <li data-mode="Flight" data-icon="ship"><button type="button">Flight</button></li>
+      <li data-mode="Mining" data-icon="mining"><button type="button">Mining</button></li>
+      <li data-mode="Salvage" data-icon="salvage"><button type="button">Salvage</button></li>
+      <li data-mode="Gunner" data-icon="weapon"><button type="button">Gunner</button></li>
+    </ul>
+    <div class="link">
+      <div class="state">
+        <p><span id="balance"></span></p>
+        <p><small id="earned"></small></p>
+      </div>
+      <button type="button" id="incidents" aria-label="Incidents" title="Incidents"><span id="incidents-new" hidden></span></button>
+      <button type="button" id="settings" aria-label="Settings" title="Settings"></button>
+      <button type="button" id="change" disabled><small><span id="mock-tag" hidden>Mock data</span><span id="status" role="status">Disconnected</span></small><span id="change-label"></span></button>
+    </div>
+  </header>
+
+  <p id="link-problem" role="status" hidden></p>
+  <!-- For screen readers: a critical reading, warning, event or alert as it starts (app.js). -->
+  <p id="announcer" class="visually-hidden" role="alert"></p>
+  <form id="connect" class="panel">
+    <h2>Connect to Star Citizen</h2>
+    <p>In the game, open Options &gt; Comms, FOIP, VR &amp; Head Tracking. Turn on Game Telemetry, then copy the passphrase.</p>
+    <label class="check"><input type="checkbox" id="from-game" disabled> <span id="from-game-text">Looking for the passphrase saved by the game…</span></label>
+    <label for="passphrase">Telemetry passphrase</label>
+    <input id="passphrase" type="password" maxlength="128" autocomplete="off">
+    <div class="row">
+      <button type="submit" class="primary">Connect</button>
+      <button type="button" id="mock" hidden>Use mock data</button>
+    </div>
+    <div id="replay-row" hidden>
+      <label for="recordings">Recorded session</label>
+      <div class="row">
+        <select id="recordings"></select>
+        <button type="button" id="replay">Replay</button>
+      </div>
+    </div>
+    <p id="problem" role="alert"></p>
+  </form>
+
+  <section id="mission" class="panel strip" aria-label="Tracked mission" hidden>
+    <h2>Mission</h2>
+    <span id="mission-title"></span>
+    <span id="mission-objective"></span>
+    <dl id="mission-values"></dl>
+    <button type="button" id="contracts" hidden>Contracts <span id="contracts-count"></span></button>
+  </section>
+
+  <section id="stats" class="panel strip" aria-label="Game and server performance" hidden>
+    <h2>Game</h2>
+    <dl id="game-stats"></dl>
+    <h2>Server</h2>
+    <dl id="server-stats"></dl>
+  </section>
+
+  <main id="deck" hidden>
+    <!-- Game events and critical readings, in the title row of the middle panel. Its numbers change
+         every frame, so screen readers hear of changes from #announcer instead. -->
+    <ul id="banner" hidden>
+      <li id="event"></li>
+      <li id="critical" data-level="critical"></li>
+      <li id="sink-rate" data-level="warning" hidden>Sink rate</li>
+      <li id="paused" data-level="warning">Game paused</li>
+    </ul>
+    <p id="waiting" class="panel" data-for="Menu">Connected. Waiting for the game to send its state.</p>
+
+    <div class="column left" data-for="OnFoot Eva Gunner">
+      <section class="panel grow">
+        <h2>Vitals</h2>
+        <div class="bars spread" id="vital-bars"></div>
+      </section>
+    </div>
+    <div class="column centre" data-for="OnFoot Eva Gunner">
+      <section class="panel window grow">
+        <h2>Player</h2>
+        <svg id="figure" class="picture" viewBox="-110 -112 220 224" aria-hidden="true"></svg>
+        <dl class="callouts" id="body-values"></dl>
+      </section>
+    </div>
+    <div class="column right" data-for="OnFoot Eva">
+      <section class="panel grow">
+        <h2>Surroundings</h2>
+        <dl class="spread" id="env-values"></dl>
+      </section>
+    </div>
+
+    <div class="column left" data-for="Flight Mining Salvage">
+      <section class="panel grow">
+        <h2>Flight <span id="phase"></span></h2>
+        <p class="hero"><span id="heading" title="Heading"></span><span id="speed">—</span> <small id="speed-unit">m/s</small></p>
+        <dl class="spread" id="flight-values"></dl>
+      </section>
+      <section class="panel">
+        <h2>Fuel and boost</h2>
+        <div class="bars" id="supply-bars"></div>
+      </section>
+      <section class="panel">
+        <h2>Pilot</h2>
+        <dl class="chips" id="pilot-values"></dl>
+      </section>
+    </div>
+    <div class="column centre" data-for="Flight Mining Salvage">
+      <section class="panel window grow">
+        <h2>Ship status</h2>
+        <p class="hull" id="hull"><span>Hull</span> <output>—</output></p>
+        <ul id="alerts" aria-label="Alerts"></ul>
+        <svg id="shield-map" class="picture" viewBox="-200 -160 400 320" role="img" aria-label="Ship, no shield readings"></svg>
+        <div class="gear" id="gear">
+          <svg viewBox="0 0 48 32" aria-hidden="true">
+            <path class="body" d="M3 11h42l-7-7H10z"/>
+            <g class="legs"><path d="M14 11v12M34 11v12"/><circle cx="14" cy="26" r="3.5"/><circle cx="34" cy="26" r="3.5"/></g>
+          </svg>
+          <span>Gear</span> <output>—</output>
+        </div>
+        <dl class="chips" id="ship-values"></dl>
+      </section>
+      <section class="panel" id="mode-panel" data-for="Flight Mining Salvage">
+        <div class="mode-head">
+          <h2 id="mode-title"></h2>
+          <span id="qt-alert" role="status" hidden></span>
+          <div id="mode-tabs" role="group" aria-label="Operator mode"></div>
+        </div>
+        <div class="view" id="quantum-panel" data-view="quantum">
+          <dl class="jump" id="jump-values"></dl>
+          <dl class="pairs" id="quantum-values"></dl>
+        </div>
+        <div class="view" data-view="flight"><dl class="pairs" id="assist-values"></dl></div>
+        <div class="view" data-view="guns"><dl class="pairs" id="aiming-values"></dl></div>
+        <div class="view" data-view="missiles"><p>The game sends no missile count, type or lock.</p></div>
+        <div class="view" data-view="scan">
+          <div class="controls" id="scan-controls"></div>
+          <p>The game sends no scan angle, range or results.</p>
+        </div>
+        <div class="view" data-view="mining">
+          <div class="controls" id="mining-controls"></div>
+          <p>The game sends no laser, charge or cargo readings.</p>
+        </div>
+        <div class="view" data-view="salvage">
+          <div class="controls" id="salvage-controls"></div>
+          <p>The game sends no beam or cargo readings.</p>
+        </div>
+      </section>
+    </div>
+    <div class="column right" data-for="Flight Mining Salvage Gunner">
+      <section class="panel" id="systems-panel">
+        <h2>Ship systems <span id="issues"></span></h2>
+        <ul class="systems" id="systems"></ul>
+      </section>
+      <section class="panel grow shrink" id="weapon-panel">
+        <h2>Weapons <span id="weapon-group"></span></h2>
+        <dl class="chips" id="weapon-values"></dl>
+        <ul class="systems" id="weapon-list"></ul>
+      </section>
+    </div>
+  </main>
+
+  <footer id="actions" class="panel" hidden>
+    <div class="bar-head">
+      <h2>Actions</h2>
+      <p id="result" role="status"></p>
+      <ul id="toasts" aria-live="polite" aria-label="Notices"></ul>
+      <button type="button" id="refinery" data-level="good" hidden>Refinery jobs done <span id="refinery-count"></span></button>
+      <span id="record-time"></span>
+      <button type="button" id="record">Record session</button>
+      <button type="button" id="open-sessions">Recordings</button>
+      <button type="button" id="choose">Choose actions</button>
+    </div>
+    <div id="buttons"></div>
+  </footer>
+
+  <dialog id="sessions" aria-labelledby="sessions-title">
+    <h2 id="sessions-title">Recordings</h2>
+    <div class="sessions">
+      <ul id="session-list" aria-label="Recorded sessions"></ul>
+      <section id="session-summary" aria-live="polite"></section>
+    </div>
+    <p id="sessions-problem" role="alert"></p>
+    <form method="dialog">
+      <button type="button" id="open-folder">Open folder</button>
+      <button type="button" id="delete-session" disabled>Delete</button>
+      <button class="primary">Close</button>
+    </form>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <div id="settings-tabs" role="tablist" aria-label="Settings">
+      <button type="button" role="tab" id="tab-general" aria-controls="pane-general">General</button>
+      <button type="button" role="tab" id="tab-alerts" aria-controls="pane-alerts">Alerts</button>
+      <button type="button" role="tab" id="tab-sound" aria-controls="pane-sound">Sound</button>
+      <button type="button" role="tab" id="tab-art" aria-controls="pane-art">Art</button>
+    </div>
+    <section id="pane-general" role="tabpanel" aria-labelledby="tab-general">
+      <label class="check"><input type="checkbox" id="auto-connect"> Connect when the deck starts</label>
+      <p class="note">Uses the passphrase the game saved on this PC, as the Connect button does. If none is found, the deck waits for you to connect.</p>
+      <fieldset>
+        <legend>Speed</legend>
+        <label class="check"><input type="radio" name="speed-unit" value="ms"> m/s, as the ship HUD shows it</label>
+        <label class="check"><input type="radio" name="speed-unit" value="kmh"> km/h</label>
+      </fieldset>
+      <fieldset>
+        <legend>Colours</legend>
+        <label class="check"><input type="radio" name="theme" value="blue"> <span class="swatches" data-theme="blue" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Blue, as the visor HUD on foot</label>
+        <label class="check"><input type="radio" name="theme" value="yellow"> <span class="swatches" data-theme="yellow" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Yellow, as the MISC Hull C HUD</label>
+        <label class="check"><input type="radio" name="theme" value="green"> <span class="swatches" data-theme="green" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Green</label>
+        <label class="check"><input type="radio" name="theme" value="amber"> <span class="swatches" data-theme="amber" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Amber</label>
+        <label class="check"><input type="radio" name="theme" value="teal"> <span class="swatches" data-theme="teal" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Teal</label>
+        <label class="check"><input type="radio" name="theme" value="contrast"> <span class="swatches" data-theme="contrast" aria-hidden="true"><i></i><i></i><i></i><i></i></span> High contrast</label>
+        <label class="check"><input type="radio" name="theme" value="dark"> <span class="swatches" data-theme="dark" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Dark, plain greys</label>
+        <label class="check"><input type="radio" name="theme" value="vivid"> <span class="swatches" data-theme="vivid" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Colourful: shields cyan, health blue, fuel violet</label>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="theme-follow"> Change with my ship</label>
+      <p class="note">In a ship from a maker the deck knows, the colours follow its HUD: Anvil green, Drake amber, MISC and Argo yellow, Aegis teal, RSI, Origin and Crusader blue. These are close matches, not the game's exact colours. On foot, in EVA and in other ships, the colours above.</p>
+      <label class="check"><input type="checkbox" id="theme-keep"> Keep the ship's colours on foot and in EVA</label>
+      <p class="note">Leaving a ship keeps its colours until you board another; a ship from a maker the deck doesn't know shows the colours above.</p>
+      <label class="check"><input type="checkbox" id="theme-own-backgrounds"> Change my own backgrounds with the colours</label>
+      <p class="note">The deck's backgrounds always take the colours. Your own backgrounds (Settings > Art) keep theirs, unless you tick this: then those that are SVG drawings change too. PNG, JPG and WebP backgrounds always stay as they are.</p>
+      <fieldset>
+        <legend>Alert colours</legend>
+        <label class="check"><input type="radio" name="alerts" value="standard"> <span class="swatches" data-alerts="standard" aria-hidden="true"><i></i><i></i><i></i></span> Standard</label>
+        <label class="check"><input type="radio" name="alerts" value="redgreen"> <span class="swatches" data-alerts="redgreen" aria-hidden="true"><i></i><i></i><i></i></span> For red-green colour blindness (deuteranopia, protanopia)</label>
+        <label class="check"><input type="radio" name="alerts" value="blueyellow"> <span class="swatches" data-alerts="blueyellow" aria-hidden="true"><i></i><i></i><i></i></span> For blue-yellow colour blindness (tritanopia)</label>
+      </fieldset>
+      <p class="note">The colours for ready, warning and danger. Critical readings also blink, and the header names them.</p>
+      <label class="check"><input type="checkbox" id="fleetyards-lookup"> Look up ship cargo grids on FleetYards.net</label>
+      <p class="note">For the cargo plan in the Contracts window: checks whether the ticked contracts' boxes fit your ship. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. This is the deck's only connection beyond this PC, and FleetYards' grid data comes from the game files.</p>
+    </section>
+    <section id="pane-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
+      <label class="check"><input type="checkbox" id="red-alert-on"> Red alert</label>
+      <p class="note">From the first hit or missile until 45 s without either: a red glow around the window, pulsing while hits land. Its klaxon is on the Sound tab.</p>
+      <label class="check"><input type="checkbox" id="hit-flash"> Flash on hits</label>
+      <p class="note">The ship picture flashes red at each hit, and a shield face that loses shield glows bright for a moment. On foot and in EVA the game sends no hit light, so the player picture flashes when health drops suddenly.</p>
+    </section>
+    <section id="pane-sound" role="tabpanel" aria-labelledby="tab-sound" hidden>
+      <p class="note">Ground call-outs on the way down: 100, 50, 40, 30, 20 and 10 m, then "Contact". Warnings: gear up near the ground, and coming down too fast. The game gives no such alerts.</p>
+      <fieldset>
+        <legend>Sound</legend>
+        <label class="check"><input type="radio" name="sound-mode" value="off"> Off</label>
+        <label class="check"><input type="radio" name="sound-mode" value="tones"> Tones</label>
+        <label class="check"><input type="radio" name="sound-mode" value="voice"> Spoken call-outs, and tones with the warnings and alerts</label>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="klaxon"> Red alert klaxon and missile warning</label>
+      <label for="sound-volume">Volume</label>
+      <input type="range" id="sound-volume" min="0" max="100" step="5">
+      <p id="sound-voice" class="note"></p>
+      <p><button type="button" id="sound-test">Test call-outs</button> <button type="button" id="sound-test-combat">Test red alert</button></p>
+    </section>
+    <section id="pane-art" role="tabpanel" aria-labelledby="tab-art" hidden>
+      <p class="note">Your own pictures and backgrounds, in place of the deck's. The guide and examples are in the art folder. A file that can't be used is skipped, and the deck's own art stays. Your art stays on this PC: use only art you made or have the right to use.</p>
+      <p><button type="button" id="art-open">Open art folder</button> <button type="button" id="art-reload">Reload art</button> <button type="button" id="art-turn-all" title="Turn every picture a quarter to the right" disabled>Turn all</button> <button type="button" id="art-reset-turns" title="Put every picture back the way it came in, and each model back to its first side" disabled>Reset turns</button></p>
+      <p id="art-ship" class="note">In a ship or vehicle, this shows the file name for its own picture.</p>
+      <ul id="art-status" aria-live="polite"></ul>
+    </section>
+    <form method="dialog"><button type="button" id="settings-reset">Reset settings</button> <button class="primary">Done</button></form>
+  </dialog>
+  <dialog id="contracts-dialog" aria-labelledby="contracts-title">
+    <h2 id="contracts-title">Contracts</h2>
+    <p class="note">From the game's notifications. The game announces some objectives only when they move on, and some, such as cargo pickups, not at all.</p>
+    <ul id="contracts-list"></ul>
+    <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
+    <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary">Done</button></form>
+  </dialog>
+  <dialog id="incidents-dialog" aria-labelledby="incidents-title">
+    <h2 id="incidents-title">Incidents</h2>
+    <p class="note">Who did what to you, from the game's log and telemetry, with other players' names as the game wrote them. Kept on this PC for 30 days and never sent anywhere: copy or save an incident to attach it to a bug report.</p>
+    <label class="filter">Show <select id="incidents-filter"><option value="against">What happened to you</option><option value="all">Everything, with ships you destroyed</option></select></label>
+    <ol id="incidents-list"></ol>
+    <p id="incidents-result" role="status"></p>
+    <form method="dialog"><button type="button" id="incidents-copy">Copy all shown</button> <button type="button" id="incidents-save">Save all shown</button> <button class="primary">Done</button></form>
+  </dialog>
+  <dialog id="refinery-dialog" aria-labelledby="refinery-title">
+    <h2 id="refinery-title">Finished refinery jobs</h2>
+    <p>From the game's notifications, which name only the station, not the job.</p>
+    <ul id="refinery-list"></ul>
+    <form method="dialog"><button type="button" id="refinery-clear">Dismiss all</button> <button class="primary">Done</button></form>
+  </dialog>
+  <dialog id="picker" aria-labelledby="picker-title">
+    <h2 id="picker-title">Choose actions</h2>
+    <div id="picker-views" class="tabs" role="tablist" aria-label="Choose actions">
+      <button type="button" role="tab" id="view-choose" aria-controls="choices">Choose buttons</button>
+      <button type="button" role="tab" id="view-order" aria-controls="choices">Put in order</button>
+    </div>
+    <div id="filter-row">
+      <label for="filter">Filter</label>
+      <input id="filter" type="search" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="choices" role="tabpanel" aria-labelledby="view-choose"></div>
+    <form method="dialog"><button type="button" id="pins-default">Use defaults</button> <button class="primary">Done</button></form>
+  </dialog>
+
+  <script src="art.js"></script>
+  <script src="pictures.js"></script>
+  <script src="models.js"></script>
+  <script src="callouts.js"></script>
+  <script src="cargo.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

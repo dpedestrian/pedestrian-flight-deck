@@ -1,0 +1,38 @@
+[package]
+name = "pedestrian-flight-deck"
+version = "0.2.0"
+edition = "2021"
+# The highest rust-version among the locked dependencies (wry).
+rust-version = "1.92"
+description = "Free second-screen flight and status deck for Star Citizen, built on the game's telemetry. Unofficial."
+license = "BSD-3-Clause"
+repository = "https://github.com/dpedestrian/pedestrian-flight-deck"
+# No `homepage`: it would be the same as `repository`, which cargo warns about.
+readme = "../README.md"
+authors = ["DPedestrian"]
+publish = false
+
+[dependencies]
+# For reading a recording one frame at a time (recording.rs); the SDK uses the same version.
+prost = "0.14"
+# The Star Citizen SDK, unmodified, at the tag that matches the game version the deck was built for.
+sc-telemetry-client = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
+sc-telemetry-mock = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
+sc-telemetry-proto = { git = "https://github.com/cig-oss/starcitizen-sdk", tag = "sc-5.0.4" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+# Only for the opt-in FleetYards cargo grid lookup (fleetyards.rs).
+ureq = "3"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.release]
+# Optimise across crates, for a smaller and faster program.
+lto = true
+# One unit per crate, so the optimiser sees all of it (slower to build, better code).
+codegen-units = 1
+# File and line numbers in a panic's backtrace, without the full debug info.
+debug = "line-tables-only"

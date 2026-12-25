@@ -1,0 +1,3445 @@
+'use strict';
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+const NO_DATA = '—';
+const HOLD_MS = 1000;
+const PINS_KEY = 'pinned-actions';
+// Shown until the player chooses actions, if the game offers them.
+const DEFAULT_PINS = [
+  'v_invoke_ping', 'v_atc_request', 'v_flightready', 'v_open_all_doors',
+  'v_close_all_doors', 'v_unlock_all_doors', 'v_lock_all_doors', 'v_lights',
+];
+
+// ---- Formatting. The backend sends null for missing data. ----
+
+const number = (digits) => {
+  const format = new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+  return (value) => format.format(value);
+};
+const whole = number(0);
+const one = number(1);
+const two = number(2);
+const or = (value, format) => (value == null ? NO_DATA : format(value));
+
+const metres = (m) => {
+  const size = Math.abs(m);
+  if (size < 1e3) return `${whole(m)} m`;
+  if (size < 1e6) return `${one(m / 1e3)} km`;
+  if (size < 1e9) return `${two(m / 1e6)} Mm`;
+  return `${two(m / 1e9)} Gm`;
+};
+const duration = (seconds) => {
+  const total = Math.max(0, Math.ceil(seconds));
+  const pad = (n) => String(n).padStart(2, '0');
+  const [h, m, s] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60];
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+};
+// Speed arrives in m/s, as the ship HUD shows it; km/h is a setting. Quantum speeds do not fit
+// digit by digit, so millions shorten to "M".
+const SPEED_UNITS = { ms: { label: 'm/s', factor: 1 }, kmh: { label: 'km/h', factor: 3.6 } };
+const speed = (ms) => {
+  const value = ms * SPEED_UNITS[settings.speedUnit].factor;
+  return value >= 1e6 ? `${two(value / 1e6)}M` : whole(value);
+};
+
+// Returns the alert level of a value. Each limit is [warning, danger, critical]; critical blinks.
+const below = ([warning, danger, critical = -Infinity]) => (v) => (
+  v <= critical ? 'critical' : v <= danger ? 'danger' : v <= warning ? 'warning' : '');
+const above = ([warning, danger, critical = Infinity]) => (v) => (
+  v >= critical ? 'critical' : v >= danger ? 'danger' : v >= warning ? 'warning' : '');
+const fuelLevel = below([50, 20, 10]);
+const vitalLevel = below([50, 25, 10]);
+const bodyTemperatureLevel = (v) => below([35.5, 35, 34])(v) || above([38, 39])(v);
+const outsideLevel = (v) => (v <= -20 || v >= 40 ? 'warning' : '');
+const radiationLevel = above([0.3, 0.7, 1.5]);
+
+// ---- Drawing. Frames arrive 20 times a second, so write only what changed. ----
+
+const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+const setData = (node, key, value) => { if (node.dataset[key] !== value) node.dataset[key] = value; };
+const setHidden = (node, hidden) => { if (node.hidden !== hidden) node.hidden = hidden; };
+/**
+ * Runs `rebuild`, which redraws `container` from scratch, and puts the keyboard focus back on the
+ * new control with the same data-focus key as the one that had it. If that control is gone (a
+ * dismissed contract) or disabled, the focus goes to `fallback(key)`, so it is never lost to the page.
+ */
+function keepFocus(container, rebuild, fallback = null) {
+  const had = container.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+  rebuild();
+  if (had === undefined || container.contains(document.activeElement)) return;
+  const again = [...container.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === had);
+  (again && !again.disabled ? again : fallback?.(had))?.focus();
+}
+const element = (tag, parent, text) => {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  parent.append(node);
+  return node;
+};
+
+/**
+ * Each updater takes a frame. Updaters draw, at most once a screen refresh, from the newest frame
+ * (draw() below), so a frame they never see is no loss. Watchers see every frame as it arrives:
+ * those that time things or notice changes, which a skipped frame could miss.
+ */
+const updaters = [];
+const watchers = [];
+let deckWaiting = true; // While waiting, the ship, place, mission and stats are from before.
+
+/**
+ * A labelled bar from 0 to 100. The number and colour change on the frame the value arrives.
+ * The fill drops at once and leaves a fading trail for a big drop; it glides up for 150 ms.
+ * `ticks` marks where the warning and danger colours start. `eta` adds a time estimate:
+ * 'both' for time to empty and to full, 'fill' for time to full only.
+ */
+function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}) {
+  const bar = element('div', $(parentId));
+  bar.className = 'bar';
+  bar.append(icon(iconName));
+  const name = element('span', bar, label);
+  const reading = element('span', bar);
+  reading.className = 'reading';
+  const estimate = eta && element('small', reading);
+  const output = element('output', reading);
+  const track = element('div', bar);
+  track.className = 'track';
+  const trail = element('b', track);
+  const fill = element('i', track);
+  ticks.forEach((at, k) => {
+    const tick = element('u', track);
+    tick.className = k ? 'danger' : 'warning';
+    tick.style.left = `${at}%`;
+  });
+  const scale = (node, value, glide) => {
+    node.style.transition = glide ? '' : 'none';
+    node.style.transform = `scaleX(${(value ?? 0) / 100})`;
+  };
+  let shown = null;
+  let trailFrom = null;
+  let trailStart = 0;
+  let trailTimer;
+  // Each further drop holds the trail a little longer, up to TRAIL_MAX_MS from the first.
+  const hold = () => { trailTimer = setTimeout(fade, Math.max(0, Math.min(TRAIL_HOLD_MS, trailStart + TRAIL_MAX_MS - performance.now()))); };
+  const fade = () => {
+    trailFrom = null;
+    scale(trail, shown, true);
+    trailTimer = setTimeout(() => scale(trail, 0, false), TRAIL_FADE_MS);
+  };
+  const clock = eta && fuelClock();
+  updaters.push((frame) => {
+    const value = read(frame) ?? null;
+    if (clock) setText(estimate, clock(value, eta));
+    if (value === shown) return;
+    const before = shown;
+    shown = value;
+    setText(output, or(value, percent));
+    setData(bar, 'level', value === null ? '' : level(value));
+    const drop = before !== null && value !== null && value < before;
+    scale(fill, value, !drop);
+    clearTimeout(trailTimer);
+    if (drop && (trailFrom !== null || before - value >= TRAIL_MIN)) {
+      if (trailFrom === null) trailStart = performance.now();
+      trailFrom = Math.max(trailFrom ?? before, before);
+      scale(trail, trailFrom, false);
+      hold();
+    } else if (trailFrom !== null && value !== null && value < trailFrom) {
+      hold();
+    } else {
+      trailFrom = null;
+      scale(trail, 0, false);
+    }
+  });
+  return name;
+}
+
+/**
+ * A faint line of the last minute of a value, put in `parent` before `before`. It is sampled
+ * twice a second whatever the frame rate (a watcher, so it goes on while the window is hidden),
+ * and redrawn as one SVG path only then, and not while the window is hidden. A gap in the data
+ * breaks the line. The scale fits the minute shown, but
+ * spans at least `minSpan`, so a steady value is a flat line and not magnified noise; with
+ * `zero`, 0 is always in range and drawn as a dotted line.
+ */
+function addTrend(parent, before, read, { minSpan, zero = false }) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'trend');
+  svg.setAttribute('viewBox', `0 0 ${TREND_SAMPLES - 1} 20`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const axis = document.createElementNS(SVG_NS, 'path');
+  axis.setAttribute('class', 'zero');
+  const line = document.createElementNS(SVG_NS, 'path');
+  svg.append(axis, line);
+  parent.insertBefore(svg, before);
+  const samples = [];
+  let next = 0;
+  watchers.push((frame) => {
+    const now = performance.now();
+    if (now < next) return;
+    next = now + TREND_EVERY_MS;
+    const value = read(frame);
+    samples.push(Number.isFinite(value) ? value : null);
+    if (samples.length > TREND_SAMPLES) samples.shift();
+    if (document.hidden) return;
+    const known = samples.filter((v) => v !== null);
+    if (known.length < 2) {
+      line.setAttribute('d', '');
+      axis.setAttribute('d', '');
+      return;
+    }
+    let low = Math.min(...known, ...(zero ? [0] : []));
+    let high = Math.max(...known, ...(zero ? [0] : []));
+    const span = Math.max(high - low, minSpan);
+    const middle = (low + high) / 2;
+    low = middle - span / 2;
+    const y = (v) => (1 + 18 * (1 - (v - low) / span)).toFixed(1);
+    const start = TREND_SAMPLES - samples.length;
+    let d = '';
+    let pen = 'M';
+    samples.forEach((v, k) => {
+      if (v === null) { pen = 'M'; return; }
+      d += `${pen}${start + k} ${y(v)}`;
+      pen = 'L';
+    });
+    line.setAttribute('d', d);
+    axis.setAttribute('d', zero ? `M0 ${y(0)}H${TREND_SAMPLES - 1}` : '');
+  });
+}
+/**
+ * A small bar chart of the last three minutes between a row's label and value: one bar per 5 s,
+ * the average of that time, scaled to the tallest bar. Sampled twice a second like the trend
+ * lines, and drawn as one SVG path only when a bar closes.
+ */
+function addHistogram(row, read) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'histogram');
+  svg.setAttribute('viewBox', `0 0 ${HISTOGRAM_BARS * 3} 20`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(SVG_NS, 'path');
+  svg.append(path);
+  row.insertBefore(svg, row.lastElementChild);
+  const bars = [];
+  let sum = 0;
+  let count = 0;
+  let next = 0;
+  let closes = 0;
+  watchers.push((frame) => {
+    const now = performance.now();
+    if (now < next) return;
+    next = now + TREND_EVERY_MS;
+    const value = read(frame);
+    if (Number.isFinite(value)) { sum += value; count++; }
+    if (now < closes) return;
+    closes = now + HISTOGRAM_BAR_MS;
+    bars.push(count ? sum / count : null);
+    sum = count = 0;
+    if (bars.length > HISTOGRAM_BARS) bars.shift();
+    if (document.hidden) return;
+    const top = Math.max(1, ...bars.filter((b) => b !== null));
+    const start = HISTOGRAM_BARS - bars.length;
+    path.setAttribute('d', bars.map((b, k) => (b === null ? '' : `M${(start + k) * 3 + 1.5} 20V${(20 - 19 * b / top).toFixed(1)}`)).join(''));
+  });
+}
+const HISTOGRAM_BARS = 36; // Three minutes.
+const HISTOGRAM_BAR_MS = 5000;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TREND_SAMPLES = 120; // A minute, at two a second.
+const TREND_EVERY_MS = 500;
+
+// A drop this big, in percent, leaves a trail, held then shrunk to the new value.
+const TRAIL_MIN = 3;
+const TRAIL_HOLD_MS = 800;
+const TRAIL_MAX_MS = 2500;
+const TRAIL_FADE_MS = 450;
+
+/**
+ * Time to empty or to full from the last two minutes of changes. Fuel comes in whole percent,
+ * so the rate is taken between the first and last change seen, and only once it has moved
+ * at least 2 points the same way. Text is rewritten at most once a second.
+ */
+function fuelClock() {
+  const WINDOW_MS = 120_000;
+  let changes = [];
+  let last = null;
+  let text = '';
+  let written = 0;
+  return (value, mode) => {
+    const now = performance.now();
+    if (value === null) { changes = []; last = null; return (text = ''); }
+    if (value !== last) {
+      // A change against the trend, such as refuelling after a burn, starts a new one.
+      const trend = changes.length ? Math.sign(last - changes[0].v) : 0;
+      if (trend && Math.sign(value - last) !== trend) changes = [changes.at(-1)];
+      changes.push({ t: now, v: value });
+      last = value;
+    }
+    changes = changes.filter((c, k) => k === changes.length - 1 || now - c.t <= WINDOW_MS);
+    if (now - written < 1000) return text;
+    written = now;
+    const first = changes[0];
+    const latest = changes.at(-1);
+    const moved = latest.v - first.v;
+    const span = latest.t - first.t;
+    // Stale once nothing has changed for three times the usual gap (at least 15 s).
+    const gap = changes.length > 1 ? span / (changes.length - 1) : 0;
+    if (Math.abs(moved) < 2 || now - latest.t > Math.max(15_000, 3 * gap)) return (text = '');
+    const perMs = moved / span;
+    if (moved < 0 && mode !== 'both') return (text = '');
+    const ms = moved < 0 ? value / -perMs : (100 - value) / perMs;
+    const time = ms < 60_000 ? 'under 1 min' : `≈ ${clockTime(ms)}`;
+    return (text = moved < 0 ? `${time} left` : value >= 100 ? '' : `full ${time}`);
+  };
+}
+const clockTime = (ms) => {
+  const min = Math.round(ms / 60_000);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+};
+
+function addValue(parentId, iconName, label, read, level) {
+  const row = element('div', $(parentId));
+  const dt = element('dt', row);
+  if (iconName) dt.append(icon(iconName));
+  const name = element('span', dt, label);
+  const dd = element('dd', row);
+  updaters.push((frame) => {
+    setValue(dd, read(frame) ?? NO_DATA);
+    if (level) setData(dd, 'level', level(frame) || '');
+  });
+  return name;
+}
+
+/**
+ * Writes a value, drawing a trailing unit ("12.4 km", "8.7 of 12.0 GB") smaller and quieter than
+ * the number. Only rewrites the page when the text changes, and reuses its two nodes.
+ */
+const UNIT = /^(.*\d) (m|km|m\/s|km\/h|ms|bpm|°C|hPa|g|GB|MB|SCU)$/;
+function setValue(node, text) {
+  if (node.shownText === text) return;
+  node.shownText = text;
+  const parts = UNIT.exec(text);
+  if (!parts) {
+    node.textContent = text;
+    node.unitNodes = null;
+    return;
+  }
+  if (!node.unitNodes) {
+    const unit = document.createElement('small');
+    unit.className = 'unit';
+    node.unitNodes = [document.createTextNode(''), unit];
+    node.replaceChildren(...node.unitNodes);
+  }
+  node.unitNodes[0].data = parts[1];
+  node.unitNodes[1].textContent = parts[2];
+}
+
+const percent = (v) => `${v}%`;
+const leveled = (read, level) => (f) => { const v = read(f); return v == null ? '' : level(v); };
+const heartRate = (f) => or(f.heart_rate, (v) => `${whole(v)} bpm`);
+
+// The tracked mission
+
+const mission = (f) => f.contract;
+// The game can leave a counter unfilled, as in "Waves Defeated: %ls".
+const objectiveText = (text) => text?.replace(/:?\s*%l?[sd]/g, '');
+updaters.push((f) => {
+  // The bar also shows when no contract is tracked but others are known, for the Contracts button.
+  // While waiting it is from before, so hidden. One write a frame: :root:has() rules watch it.
+  $('mission').classList.toggle('empty', deckWaiting || (!mission(f) && listedContracts().length === 0));
+  findTracked(f);
+  if (!mission(f)) {
+    setText($('mission-title'), '');
+    setText($('mission-objective'), 'No tracked contract');
+    $('mission-objective').title = '';
+    return;
+  }
+  const { title, giver } = mission(f);
+  const objective = objectiveText(mission(f).objective);
+  setText($('mission-title'), title);
+  const tip = giver ? `${title}, from ${giver}` : title;
+  if ($('mission-title').title !== tip) $('mission-title').title = tip;
+  setText($('mission-objective'), objective ?? 'No active objective');
+  if ($('mission-objective').title !== (objective ?? '')) $('mission-objective').title = objective ?? '';
+});
+const missionCount = addValue('mission-values', null, 'Objectives', (f) => mission(f) && `${mission(f).completed} of ${mission(f).total}`);
+updaters.push((f) => missionCount.closest('div').classList.toggle('empty', !mission(f)));
+const missionTime = addValue('mission-values', null, 'Time left', (f) => or(mission(f)?.seconds_left, duration));
+updaters.push((f) => missionTime.closest('div').classList.toggle('empty', mission(f)?.seconds_left == null));
+// A line along the mission bar's foot shrinks from when the contract was taken to its deadline.
+// It needs the contract matched from the log (findTracked), for the time it was taken.
+updaters.push((f) => {
+  const left = mission(f)?.seconds_left;
+  const taken = contracts[trackedContract]?.accepted;
+  const now = Date.now();
+  const span = left != null && taken != null ? now + left * 1000 - taken : 0;
+  const share = span > 0 && taken < now ? Math.min(1, (left * 1000) / span) : null;
+  setData($('mission'), 'timeLeft', share === null ? '' : share <= 0.1 ? 'danger' : share <= 0.25 ? 'warning' : 'on');
+  const style = $('mission').style;
+  if (share !== null && style.getPropertyValue('--time-left') !== share.toFixed(4)) style.setProperty('--time-left', share.toFixed(4));
+});
+
+// Game and server performance. The SDK gives no limits for these, so they have no alert colours.
+
+const stats = (f) => f.performance;
+const milliseconds = (v) => `${one(v)} ms`;
+const gigabytes = (mb) => one(mb / 1024);
+updaters.push((f) => $('stats').classList.toggle('empty', deckWaiting || !stats(f)));
+addHistogram(addValue('game-stats', null, 'FPS', (f) => or(stats(f)?.fps, whole)).closest('div'), (f) => stats(f)?.fps);
+addValue('game-stats', null, 'Main', (f) => or(stats(f)?.main_thread_ms, milliseconds));
+addValue('game-stats', null, 'Render', (f) => or(stats(f)?.render_thread_ms, milliseconds));
+addValue('game-stats', null, 'GPU', (f) => or(stats(f)?.gpu_ms, milliseconds));
+// The budget can be missing while the amount used is known: then only that.
+addValue('game-stats', null, 'VRAM', (f) => or(stats(f)?.vram_used_mb, (used) => (stats(f).vram_budget_mb == null
+  ? `${gigabytes(used)} GB` : `${gigabytes(used)} of ${gigabytes(stats(f).vram_budget_mb)} GB`)));
+addHistogram(addValue('server-stats', null, 'FPS', (f) => or(stats(f)?.server_fps, whole)).closest('div'), (f) => stats(f)?.server_fps);
+addValue('server-stats', null, 'Slowest', (f) => or(stats(f)?.server_slowest_frame_ms, milliseconds));
+addValue('server-stats', null, 'Ping', (f) => or(stats(f)?.ping_ms, (v) => `${whole(v)} ms`));
+addValue('server-stats', null, 'Loss', (f) => or(stats(f)?.packet_loss_percent, (v) => `${one(v)}%`));
+addValue('server-stats', null, 'Shard', (f) => stats(f)?.shard);
+
+// On foot and EVA
+
+const VITAL_TICKS = { ticks: [50, 25] };
+addBar('vital-bars', 'heart', 'Health', (f) => f.health, vitalLevel, VITAL_TICKS);
+addBar('vital-bars', 'oxygen', 'Blood oxygen', (f) => f.oxygen, vitalLevel, VITAL_TICKS);
+addBar('vital-bars', 'food', 'Hunger', (f) => f.hunger, vitalLevel, VITAL_TICKS);
+addBar('vital-bars', 'drop', 'Thirst', (f) => f.thirst, vitalLevel, VITAL_TICKS);
+
+addValue('body-values', 'pulse', 'Heart rate', heartRate);
+addValue('body-values', 'thermometer', 'Body temperature',
+  (f) => or(f.body_temperature, (v) => `${one(v)} °C`),
+  leveled((f) => f.body_temperature, bodyTemperatureLevel));
+const INTOXICATION = [null, ['Mild', 'warning'], ['Intoxicated', 'danger'], ['Overdosed', 'critical']];
+const intoxication = (f) => INTOXICATION[f.intoxication ?? 0] ?? null;
+const drug = addValue('body-values', 'pulse', 'Intoxication', (f) => intoxication(f)?.[0], (f) => intoxication(f)?.[1]);
+updaters.push((f) => drug.closest('div').classList.toggle('empty', !intoxication(f)));
+const ROLES = { pilot: 'Pilot', gunner: 'Gunner', crew: 'Crew' };
+const seat = (f) => ROLES[f.pilot?.crew_role] ?? null;
+const seatName = addValue('body-values', 'mode', 'Seat', seat);
+updaters.push((f) => seatName.closest('div').classList.toggle('empty', !seat(f)));
+
+const env = (f) => f.environment;
+addValue('env-values', 'place', 'Location', (f) => f.location);
+// Not breathable is only a caution: the game does not say whether the helmet is on. Blood oxygen
+// stayed at 100% in every recording, unbreathable air included, so less than that means trouble.
+const oxygenFalling = (f) => (f.oxygen ?? 100) < 100;
+addValue('env-values', 'air', 'Atmosphere',
+  (f) => env(f) && (env(f).breathable ? 'Breathable'
+    : oxygenFalling(f) ? `Not breathable · O₂ ${percent(f.oxygen)}` : 'Not breathable'),
+  (f) => (!env(f) ? '' : env(f).breathable ? 'good' : oxygenFalling(f) ? 'danger' : 'warning'));
+addValue('env-values', 'thermometer', 'Temperature',
+  (f) => or(env(f)?.temperature, (v) => `${one(v)} °C`),
+  leveled((f) => env(f)?.temperature, outsideLevel));
+addValue('env-values', 'radiation', 'Radiation',
+  (f) => or(env(f)?.radiation, (v) => (v <= 0 ? 'None' : two(v))),
+  leveled((f) => env(f)?.radiation, (v) => (v <= 0 ? 'good' : radiationLevel(v))));
+addValue('env-values', 'pressure', 'Pressure',
+  (f) => or(env(f)?.pressure_atm, (v) => `${whole(v * 1013.25)} hPa`));
+addValue('env-values', 'gravity', 'Gravity', (f) => or(env(f)?.gravity, (v) => `${two(v)} g`));
+
+// Flight, mining and salvage
+
+// The game reports a speed of about 0 during a quantum jump, so show no speed then.
+const jumping = (f) => f.ship?.quantum?.state === 'Traveling';
+let lastJump = -Infinity;
+watchers.push((f) => { if (jumping(f)) lastJump = performance.now(); });
+let speedShown = null; // m/s; null while jumping or without data
+function drawSpeed() {
+  setText($('speed'), or(speedShown, speed));
+  setText($('speed-unit'), SPEED_UNITS[settings.speedUnit].label);
+}
+updaters.push((f) => {
+  speedShown = jumping(f) ? null : f.speed_ms;
+  drawSpeed();
+});
+updaters.push((f) => {
+  const maker = f.ship?.class_name?.split('_')[0]?.toUpperCase() ?? null;
+  if (maker === shipMaker) return;
+  shipMaker = maker;
+  if (maker) lastShipMaker = maker;
+  applyColours(true);
+});
+// The speed's line sits in the hero line's empty corner, under the heading, so it adds no height.
+addTrend($('speed').parentElement, null, (f) => (jumping(f) ? null : f.speed_ms), { minSpan: 10 });
+addValue('flight-values', null, 'Altitude', (f) => or(f.ship?.altitude_m, metres));
+const aboveGround = addValue('flight-values', null, 'Above ground', (f) => or(f.ship?.radar_altitude_m, metres))
+  .parentElement.nextElementSibling;
+addTrend(aboveGround.parentElement, aboveGround, (f) => f.ship?.radar_altitude_m, { minSpan: 20 });
+const verticalSpeed = addValue('flight-values', null, 'Vertical speed',
+  (f) => or(f.ship?.vertical_speed_ms, (v) => `${one(v)} m/s`), () => (ground.sink ? 'warning' : ''))
+  .parentElement.nextElementSibling;
+addTrend(verticalSpeed.parentElement, verticalSpeed, (f) => f.ship?.vertical_speed_ms, { minSpan: 4, zero: true });
+addValue('flight-values', null, 'G-force (peak)',
+  (f) => or(f.ship?.g_force, (v) => `${one(v)} (${or(f.ship.g_peak, one)})`));
+// Ground call-outs and the gear-up and sink-rate warnings (callouts.js), worked out once a frame
+// before anything is drawn. A called height lights up the "Above ground" value for a moment.
+let watchGround = groundWatch();
+let ground = { call: null, gear: false, sink: false };
+const CALLOUT_FLASH_MS = 1500;
+let calloutTimer;
+function watchTheGround(frame, waiting) {
+  const now = performance.now();
+  ground = watchGround(waiting ? null : frame.ship ?? null, now);
+  if (ground.call) {
+    clearTimeout(calloutTimer);
+    setData(aboveGround, 'callout', ground.call);
+    calloutTimer = setTimeout(() => setData(aboveGround, 'callout', ''), CALLOUT_FLASH_MS);
+    playCallout(ground.call);
+  }
+  soundWarnings(ground, now);
+}
+
+// ---- Saving. Every save goes through store(): a full storage throws, and that must never stop a
+// frame from being drawn or a timer from finishing. The console hears of it once; the player gets
+// one toast, shown again at each failed save.
+let storeFailed = false;
+function store(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (error) {
+    if (!storeFailed) console.warn(`Could not save ${key}:`, error);
+    storeFailed = true;
+    toast('storage', "Could not save: the deck's storage is full", 'danger', 15000);
+    return false;
+  }
+}
+
+// ---- Settings (the Settings window; sound has its own key below) ----
+const SETTINGS_KEY = 'settings';
+// Colour themes and alert colours, as in style.css. "Change with my ship" picks a theme by the
+// maker code that starts the ship's class name (MISC_Hull_C); the matches are approximate.
+const THEMES = ['blue', 'yellow', 'green', 'amber', 'teal', 'contrast', 'dark', 'vivid'];
+const ALERT_COLOURS = ['standard', 'redgreen', 'blueyellow'];
+const MAKER_THEMES = { ANVL: 'green', DRAK: 'amber', MISC: 'yellow', ARGO: 'yellow', AEGS: 'teal', RSI: 'blue', ORIG: 'blue', CRUS: 'blue' };
+const SETTING_DEFAULTS = {
+  autoConnect: false, redAlert: true, hitFlash: true, fleetyards: false, speedUnit: 'ms',
+  theme: 'blue', alertColours: 'standard', themeFollowsShip: false, themeKeepsShip: false, tintOwnBackgrounds: false,
+};
+const SETTING_CHOICES = { speedUnit: Object.keys(SPEED_UNITS), theme: THEMES, alertColours: ALERT_COLOURS };
+const settingValid = (key, value) => (SETTING_CHOICES[key] ? SETTING_CHOICES[key].includes(value) : typeof value === 'boolean');
+let settings = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY)) ?? {};
+    return Object.fromEntries(Object.entries(SETTING_DEFAULTS)
+      .map(([key, value]) => [key, settingValid(key, saved[key]) ? saved[key] : value]));
+  } catch {
+    return { ...SETTING_DEFAULTS };
+  }
+})();
+function setSetting(key, value) {
+  settings = { ...settings, [key]: value };
+  store(SETTINGS_KEY, JSON.stringify(settings));
+}
+// The colours on <html>, and the backgrounds in them (pictures.js). A change from boarding fades in
+// (theme-fade in style.css); a change in Settings shows at once, as the preview.
+let shipMaker = null; // The maker code of the ship the player is in, or null.
+let lastShipMaker = null; // The maker code of the last ship the player was in, kept on foot and in EVA.
+let themeFade;
+function applyColours(fromShip = false) {
+  const root = document.documentElement;
+  // "Keep them on foot and in EVA": out of a ship, the last ship's colours stay until the next ship.
+  const maker = shipMaker ?? (settings.themeKeepsShip ? lastShipMaker : null);
+  const theme = (settings.themeFollowsShip && MAKER_THEMES[maker]) || settings.theme;
+  if (root.dataset.alerts !== settings.alertColours) root.dataset.alerts = settings.alertColours;
+  if (root.dataset.theme !== theme) {
+    const fade = fromShip && root.dataset.theme && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (fade) {
+      root.classList.add('theme-fade');
+      clearTimeout(themeFade);
+      themeFade = setTimeout(() => root.classList.remove('theme-fade'), 900);
+    }
+    root.dataset.theme = theme;
+  }
+  tintScenes(settings.tintOwnBackgrounds);
+}
+applyColours();
+
+// Red alert (callouts.js): the whole window glows red while it is up, and pulses while hits land.
+// It sounds once, when it goes up, and a new missile sounds once; the glow keeps going.
+let watchCombat = combatWatch();
+let combat = { red: false, underFire: false, missile: false };
+// The spoken damage report waits this long after the first hit: in the author's recorded fight the
+// shields showed a hit 1.3 to 2.4 s after the HIT light.
+const DAMAGE_REPORT_MS = 2500;
+let latest = null; // The newest frame, for the damage report.
+let beforeFire = null; // The last frame before hits began, to measure the damage against.
+let reportTimer;
+function watchTheFight(frame, waiting) {
+  const now = performance.now();
+  combat = watchCombat(waiting ? null : frame.ship ?? undefined, now);
+  latest = waiting ? null : frame;
+  flashHits(waiting ? null : frame);
+  noteFight(frame, waiting); // The incident log keeps red alerts even with the alert turned off.
+  if (!combat.underFire) beforeFire = latest;
+  if (!settings.redAlert) {
+    setData(document.body, 'combat', '');
+    return;
+  }
+  if (combat.newMissile) playMissile();
+  else if (combat.raised) {
+    playRedAlert();
+    const base = beforeFire;
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(() => { if (combat.red && latest) sayDamage(base, latest); }, DAMAGE_REPORT_MS);
+  }
+  setData(document.body, 'combat', combat.underFire ? 'fire' : combat.red ? 'red' : '');
+}
+// A hit flashes the ship picture: each time the HIT light comes on. On foot and in EVA the game
+// sends no hit light, so a sudden fall in health flashes the player picture instead.
+const SUDDEN_HEALTH_DROP = 2; // Percentage points in one frame; hunger and thirst take far less.
+let hitWasLit = false;
+let lastHealth = null;
+function flash(picture) {
+  picture.classList.remove('hit');
+  void picture.getBoundingClientRect(); // Restarts the animation if it is still running.
+  picture.classList.add('hit');
+}
+for (const id of ['shield-map', 'figure']) $(id).addEventListener('animationend', () => $(id).classList.remove('hit'));
+function flashHits(frame) {
+  const state = frame?.ship?.conditions?.hit;
+  const lit = state === 'minor' || state === 'major';
+  const health = frame?.health ?? null;
+  if (settings.hitFlash && frame) {
+    if (lit && !hitWasLit) flash($('shield-map'));
+    if (health != null && lastHealth != null && lastHealth - health >= SUDDEN_HEALTH_DROP) flash($('figure'));
+  }
+  hitWasLit = lit;
+  lastHealth = health;
+}
+// The face that lost the most shield, and the hull if it lost any, against the frame before.
+const SHIELD_FACES = ['Forward', 'Aft', 'Port', 'Starboard'];
+function damageWords(before, now) {
+  const words = [];
+  const drops = now.shields.map((v, i) => (v == null || before?.shields[i] == null ? 0 : before.shields[i] - v));
+  const worst = drops.indexOf(Math.max(...drops));
+  if (drops[worst] >= 2) {
+    const name = now.shields.filter((v) => v != null).length === 4 ? `${SHIELD_FACES[worst]} shield` : 'Shield';
+    words.push(`${name} ${now.shields[worst]} percent`);
+  }
+  if (before?.ship?.health != null && now.ship?.health != null && now.ship.health < before.ship.health) {
+    words.push(`Hull ${now.ship.health} percent`);
+  }
+  return words;
+}
+updaters.push((f) => {
+  setText($('phase'), f.ship?.phase ?? '');
+  setData($('phase'), 'level', ground.gear ? 'warning' : '');
+  const density = f.ship?.air_density == null ? '' : `Air density ${two(f.ship.air_density)} kg/m³`;
+  if ($('phase').title !== density) $('phase').title = density;
+  setText($('heading'), or(f.ship?.heading, (v) => `${whole(v)}°`));
+});
+
+// Quantum fuel drains in bursts while jumping, so only its refuelling gets a time.
+addBar('supply-bars', 'fuel', 'Hydrogen fuel', (f) => f.hydro_fuel, fuelLevel, { ticks: [50, 20], eta: 'both' });
+addBar('supply-bars', 'quantum', 'Quantum fuel', (f) => f.qt_fuel, fuelLevel, { ticks: [50, 20], eta: 'fill' });
+const boostName = addBar('supply-bars', 'boost', 'Boost', (f) => f.ship?.boost?.reserves, () => '');
+updaters.push((f) => {
+  const boost = f.ship?.boost;
+  setText(boostName, boost?.critical ? 'Boost, critical' : boost?.engaged ? 'Boost, engaged' : 'Boost');
+  setData(boostName.parentElement, 'level', boost?.critical ? 'danger' : '');
+});
+
+// The pilot's vitals while seated: each chip fills from the bottom with its level, coloured by
+// its alert level, and shows an icon only (the name is its tooltip), as five labels do not fit.
+function addVitalChip(iconName, label, read) {
+  const name = addValue('pilot-values', iconName, label, (f) => or(read(f), percent), leveled(read, vitalLevel));
+  const chip = name.closest('div');
+  chip.classList.add('level-fill');
+  chip.title = label;
+  let shown;
+  updaters.push((f) => {
+    const value = read(f) ?? null;
+    if (value === shown) return;
+    shown = value;
+    chip.style.setProperty('--level-fill', value === null ? 0 : value / 100); // Not --fill: that is the theme's fill colour.
+  });
+}
+addVitalChip('heart', 'Health', (f) => f.health);
+addVitalChip('oxygen', 'Oxygen', (f) => f.oxygen);
+addVitalChip('food', 'Food', (f) => f.hunger);
+addVitalChip('drop', 'Water', (f) => f.thirst);
+addValue('pilot-values', 'pulse', 'Pulse', (f) => or(f.heart_rate, whole)).closest('div').title = 'Pulse';
+
+const hideWithout = (id, read) => updaters.push((f) => $(id).classList.toggle('empty', !read(f)));
+const modeName = addValue('ship-values', 'mode', 'Mode', (f) => f.ship?.master_mode);
+updaters.push((f) => setText(modeName, f.ship?.mode_spooling ? 'Spooling' : 'Mode'));
+addValue('ship-values', 'door', 'Doors', (f) => f.ship?.doors);
+addValue('ship-values', 'lock', 'Locks', (f) => or(f.ship?.doors_locked, (v) => (v ? 'Locked' : 'Unlocked')));
+addValue('ship-values', 'light', 'Lights', (f) => or(f.ship?.lights, (v) => (v ? 'On' : 'Off')));
+const vision = addValue('ship-values', 'light', 'Night vision', (f) => or(f.ship?.night_vision, (v) => (v ? 'On' : 'Off')));
+updaters.push((f) => vision.closest('div').classList.toggle('empty', f.ship?.night_vision == null));
+
+hideWithout('gear', (f) => f.ship?.gear);
+updaters.push((f) => {
+  setText($('gear').querySelector('output'), f.ship?.gear ?? NO_DATA);
+  setData($('gear'), 'gear', f.ship?.gear ?? '');
+});
+
+const quantum = (f) => f.ship?.quantum;
+hideWithout('weapon-panel', (f) => f.weapons);
+hideWithout('systems-panel', (f) => f.ship?.power || f.ship?.conditions);
+// The game names the target only while it aligns or travels, and sends the arrival time only while
+// it travels. It calls the drive idle, our "Ready", while that spools and calibrates.
+const underWay = (f) => ['Aligning', 'Traveling'].includes(quantum(f)?.state);
+
+// Moments of a jump, as the author's recordings show them. Straight after each arrival the
+// drive says idle with spool and calibration full for up to 0.6 s before its cooldown starts, so
+// "ready" waits ARRIVAL_MS after a jump. The arrival time is right to 0.2 s. How long a cooldown
+// lasts cannot be predicted, so the deck counts up, and does not announce the end of a short one.
+const ARRIVAL_MS = 1500;
+const ANNOUNCED_COOLDOWN_MS = 2500;
+const newJump = () => ({
+  seen: false, state: null, ready: false, arrived: -Infinity, cooling: null, firstEta: null, eta: null,
+  alert: null, countdown: false,
+});
+let jump = newJump();
+// Jump alerts stay in the quantum panel, in its title row, for ALERT_MS. "Ready to
+// jump" has none: the Drive row glows instead.
+const ALERT_MS = 8000;
+const announce = (text, level = '') => { jump.alert = [text, level, performance.now()]; };
+function trackJump(f) {
+  const q = quantum(f);
+  if (!q) { jump = newJump(); return; } // A new ship starts fresh, without announcements.
+  const now = performance.now();
+  const { seen, state: was } = jump; // The first frame only sets the starting point.
+  if (was === 'Traveling' && q.state !== 'Traveling') jump.arrived = now;
+
+  const ready = q.state === 'Ready' && q.spool === 100 && q.calibration === 100
+    && now - jump.arrived >= ARRIVAL_MS;
+  jump.ready = ready;
+
+  if (q.state === 'Traveling') {
+    if (was !== 'Traveling') jump.firstEta = q.eta_seconds ?? null;
+    const eta = q.eta_seconds;
+    if (seen && jump.firstEta > 12 && jump.eta > 10 && eta != null && eta <= 10) jump.countdown = true;
+    // From 10 s out, the alert counts down with the game's arrival time until the ship arrives.
+    if (jump.countdown && eta != null) announce(`Arriving in ${Math.max(0, Math.ceil(eta))} s`);
+    if (eta != null) jump.eta = eta;
+  } else {
+    jump.firstEta = jump.eta = null;
+    if (jump.countdown) jump.alert = null; // Arrived: the Drive row says so.
+    jump.countdown = false;
+  }
+
+  if (q.state === 'Cooling down') {
+    if (was !== 'Cooling down') jump.cooling = seen ? now : NaN; // NaN: it began before we saw it.
+  } else {
+    if (was === 'Cooling down' && now - jump.cooling >= ANNOUNCED_COOLDOWN_MS) announce('Drive ready', 'good'); // The panel title already says quantum.
+    jump.cooling = null;
+  }
+  jump.state = q.state;
+  jump.seen = true;
+}
+watchers.push(trackJump);
+
+const driveState = ({ state, spool, calibration }) => {
+  if (state === 'Cooling down') {
+    return Number.isNaN(jump.cooling) ? state : `${state} ${duration((performance.now() - jump.cooling) / 1000)}`;
+  }
+  if (state !== 'Ready') return state;
+  if (jump.ready) return 'Ready to jump';
+  if (performance.now() - jump.arrived < ARRIVAL_MS) return 'Arrived';
+  if (spool < 100) return spool > 0 ? 'Spooling' : 'Idle';
+  if (calibration === 0) return 'Ready';
+  return calibration < 100 ? 'Calibrating' : 'Calibrated';
+};
+
+// A thin line under the destination fills as the jump goes, by time: distance is not even.
+updaters.push((f) => {
+  const q = quantum(f);
+  const share = q?.state === 'Traveling' && jump.firstEta > 0 && q.eta_seconds != null
+    ? Math.min(1, Math.max(0, 1 - q.eta_seconds / jump.firstEta)) : null;
+  setData($('jump-values'), 'progress', share === null ? '' : 'on');
+  const value = share === null ? '' : share.toFixed(3);
+  const style = $('jump-values').style;
+  if (style.getPropertyValue('--progress') !== value) style.setProperty('--progress', value);
+});
+addValue('jump-values', null, 'Destination',
+  (f) => quantum(f)?.destination ?? (underWay(f) ? 'Not sent by the game' : 'Sent when the jump starts'),
+  (f) => (quantum(f)?.destination ? '' : 'off'));
+addValue('jump-values', null, 'Arrival in', (f) => or(quantum(f)?.eta_seconds, duration),
+  (f) => (quantum(f)?.eta_seconds == null ? 'off' : ''));
+addValue('quantum-values', null, 'Drive', (f) => quantum(f) && driveState(quantum(f)),
+  () => (jump.ready ? 'good' : ''));
+addValue('quantum-values', null, 'Distance left', (f) => or(quantum(f)?.remaining_m, metres));
+addValue('quantum-values', null, 'Spool', (f) => or(quantum(f)?.spool, percent));
+addValue('quantum-values', null, 'Calibration', (f) => or(quantum(f)?.calibration, percent));
+
+const onOff = (v) => (v ? 'On' : 'Off');
+for (const [key, label, words = onOff] of [
+  ['coupled', 'Coupling', (v) => (v ? 'Coupled' : 'Decoupled')], ['cruise', 'Cruise'],
+  ['g_safe', 'G-safe'], ['speed_limiter', 'Speed limiter'],
+  ['gravity_compensation', 'Gravity comp.'], ['proximity_assist', 'Proximity'],
+  ['stability', 'Stability'], ['esp', 'ESP'],
+]) addValue('assist-values', null, label, (f) => or(f.ship?.assists?.[key], words));
+const shipValue = (key) => (f) => f.ship?.assists?.[key] ?? f.ship?.[key];
+for (const [key, label, words = onOff] of [
+  ['ifcs_core', 'IFCS core'], ['wind_compensation', 'Wind comp.'],
+  ['command_behaviour', 'Control surfaces'], ['proximity_assist_landing', 'Landing assist'],
+  ['vtol', 'VTOL', (v) => v], ['transformation', 'Transform', (v) => v],
+]) {
+  const name = addValue('assist-values', null, label, (f) => or(shipValue(key)(f), words));
+  updaters.push((f) => name.closest('div').classList.toggle('empty', shipValue(key)(f) == null));
+}
+for (const [key, label, words = onOff] of [
+  ['gimbals_locked', 'Gimbals', (v) => (v ? 'Locked' : 'Free')], ['staggered_fire', 'Staggered fire'],
+  ['lag_pips', 'Pips', (v) => (v ? 'Lag' : 'Lead')],
+  ['single_pip', 'Pip for', (v) => (v ? 'Group' : 'Each weapon')], ['precision_lines', 'Precision lines'],
+]) addValue('aiming-values', null, label, (f) => or(f.weapons?.aiming?.[key], words));
+addValue('aiming-values', null, 'ESP', (f) => or(f.ship?.assists?.esp, onOff));
+
+// The panel under the ship follows the operator mode, like the game. NAV and SCM each have three
+// modes. Any other mode, such as mining, gets a tab while it is on, in either of them. The game does
+// not say whether a ship has missiles, so SCM always has that tab.
+const OPERATOR_MODES = {
+  quantum: ['QT', 'Quantum travel', 'v_set_quantum_mode'],
+  guns: ['GUN', 'Guns', 'v_set_guns_mode'],
+  missiles: ['MSL', 'Missiles', null], // The game has no action for it, only the two that cycle.
+  flight: ['FLT', 'Flight assists', 'v_set_flight_mode'],
+  scan: ['SCAN', 'Scanning', 'v_set_scan_mode'],
+  turret: ['TURRET', 'Turret', null],
+  mining: ['MINE', 'Mining', 'v_set_mining_mode'],
+  salvage: ['SALV', 'Salvage', 'v_set_salvage_mode'],
+  refuel: ['REFUEL', 'Refuelling', 'v_set_refuel_mode'],
+};
+const MASTER_TABS = {
+  NAV: ['quantum', 'flight', 'scan'], SCM: ['guns', 'missiles', 'scan'], Stealth: ['guns', 'missiles', 'scan'],
+};
+const isTab = (f, mode) => mode === f.operator_mode
+  || (MASTER_TABS[f.ship?.master_mode] ?? []).includes(mode);
+function modeView(f) {
+  if (underWay(f)) return 'quantum'; // The arrival time matters most during a jump.
+  const mode = f.operator_mode;
+  if (mode === 'turret') return 'guns';
+  if (mode === 'quantum' || !mode) return quantum(f) ? 'quantum' : 'flight';
+  return mode === 'refuel' ? 'flight' : mode;
+}
+function addCycleButton(label, title, action) {
+  const button = element('button', $('mode-tabs'), label);
+  button.type = 'button';
+  button.className = 'cycle';
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.disabled = true; // Until the game offers the action.
+  button.addEventListener('click', () => trigger({ action_name: action }));
+  return [button, action];
+}
+const previousMode = addCycleButton('‹', 'Previous mode', 'v_operator_mode_cycle_back');
+const modeTabs = Object.entries(OPERATOR_MODES).map(([mode, [label, title, action]]) => {
+  const tab = element('button', $('mode-tabs'), label);
+  tab.type = 'button';
+  tab.title = title;
+  tab.disabled = true; // Until the game offers the action.
+  if (action) tab.addEventListener('click', () => trigger({ action_name: action }));
+  updaters.push((f) => {
+    const hidden = !isTab(f, mode);
+    if (tab.hidden !== hidden) tab.hidden = hidden;
+    const pressed = String(f.operator_mode === mode);
+    if (tab.getAttribute('aria-pressed') !== pressed) tab.setAttribute('aria-pressed', pressed);
+  });
+  return [tab, action];
+});
+modeTabs.push(previousMode, addCycleButton('›', 'Next mode', 'v_operator_mode_cycle_forward'));
+hideWithout('mode-panel', (f) => f.operator_mode || quantum(f) || f.ship?.assists);
+let shownView;
+updaters.push((f) => {
+  const view = modeView(f);
+  if (view === shownView) return;
+  shownView = view;
+  setText($('mode-title'), OPERATOR_MODES[view][1]);
+  for (const node of document.querySelectorAll('[data-view]')) node.hidden = node.dataset.view !== view;
+});
+updaters.push(() => {
+  const [text, level, at] = jump.alert ?? ['', '', -Infinity];
+  const shown = shownView === 'quantum' && performance.now() - at <= ALERT_MS;
+  if ($('qt-alert').hidden !== !shown) $('qt-alert').hidden = !shown;
+  setText($('qt-alert'), shown ? text : '');
+  if ($('qt-alert').title !== text) $('qt-alert').title = text; // All of it, if a narrow window cuts it short.
+  setData($('qt-alert'), 'level', level);
+});
+
+// Each system joins its power switch and its warning light, if the game sends them.
+// The lights also come on without damage, for example while shields charge, so they are not called faults.
+const CONDITIONS = {
+  ok: ['Normal', ''], off: ['Off', 'off'], minor: ['Caution', 'warning'], major: ['Warning', 'danger'],
+};
+const SYSTEMS = [
+  ['power', 'Power plant', 'powerplants', 'power'],
+  ['engine', 'Engines', 'engines', 'thrusters'],
+  ['shield', 'Shield generators', 'shield_generators', 'shields'],
+  ['shield', 'Shield emitters', 'shield_emitters', null],
+  ['weapon', 'Weapon systems', 'weapons', 'weapons'],
+  ['cooler', 'Coolers', 'coolers', 'cooling'],
+  ['quantum', 'Quantum drive', null, 'quantum'],
+  ['radar', 'Radar', 'sensors', 'radar'],
+  ['air', 'Life support', 'life_support', null],
+  ['gravity', 'Gravity', 'gravity_generators', null],
+];
+function systemState(frame, powerKey, conditionKey) {
+  const { ship, weapons } = frame;
+  const condition = ship?.conditions?.[conditionKey];
+  const on = ship?.power?.[powerKey];
+  // Recorded in the game: an undamaged ship gets the major thruster light during quantum travel,
+  // and for about 0.3 seconds after it.
+  if (conditionKey === 'thrusters') {
+    if (jumping(frame)) return ['Quantum travel', 'off'];
+    if (performance.now() - lastJump < 1000) return on === false ? CONDITIONS.off : ['On', ''];
+  }
+  // Recorded in the game: the minor weapon light stays on while every weapon reports ready. In the
+  // flight and scan modes, weapons with power report that they are not ready, which is normal.
+  if (conditionKey === 'weapons' && condition === 'minor' && weapons?.list.length) {
+    if (weapons.list.every((w) => w.ready)) return ['Ready', ''];
+    if (frame.operator_mode !== 'guns' && weapons.list.every((w) => w.powered)) return ['On', ''];
+  }
+  if (condition === 'minor' || condition === 'major') return CONDITIONS[condition];
+  if (on === false) return CONDITIONS.off;
+  // The power switch wins over an unlit light: the C2 reports its coolers as on with the light off.
+  if (condition && !(condition === 'off' && on)) return CONDITIONS[condition];
+  return on == null ? null : ['On', ''];
+}
+for (const [iconName, label, powerKey, conditionKey] of SYSTEMS) {
+  const row = element('li', $('systems'));
+  row.append(icon(iconName));
+  element('span', row, label);
+  const state = element('span', row);
+  updaters.push((f) => {
+    const found = systemState(f, powerKey, conditionKey);
+    row.classList.toggle('empty', !found);
+    if (!found) return;
+    setText(state, found[0]);
+    setData(row, 'level', found[1]);
+  });
+}
+updaters.push((f) => {
+  const levels = SYSTEMS.map(([, , power, condition]) => systemState(f, power, condition)?.[1]);
+  const lit = levels.filter((level) => level === 'warning' || level === 'danger').length;
+  setText($('issues'), lit === 0 ? '' : lit === 1 ? '1 warning light' : `${lit} warning lights`);
+  setData($('issues'), 'level', levels.includes('danger') ? 'danger' : 'warning');
+});
+
+for (const [key, label] of [['missile', 'Missile warning'], ['hit', 'Incoming hit'], ['proximity', 'Proximity']]) {
+  const item = element('li', $('alerts'));
+  item.hidden = true; // Until lit; a screen reader is told each time one comes on.
+  item.append(icon(key));
+  element('span', item, label);
+  updaters.push((f) => {
+    const condition = f.ship?.conditions?.[key];
+    const hidden = condition !== 'minor' && condition !== 'major';
+    if (item.hidden && !hidden) tellScreenReader(label);
+    setHidden(item, hidden);
+    setData(item, 'level', condition === 'minor' ? 'warning' : 'danger');
+  });
+}
+
+updaters.push((f) => setText($('weapon-group'), f.weapons?.group ?? ''));
+addValue('weapon-values', 'weapon', 'Ready', (f) => or(f.weapons?.list,
+  (list) => `${list.filter((w) => w.ready).length} of ${list.length}`));
+addValue('weapon-values', 'boost', 'Decoys', (f) => or(f.weapons?.decoys, whole),
+  (f) => (f.weapons?.decoys === 0 ? 'danger' : ''));
+addValue('weapon-values', 'air', 'Noise', (f) => or(f.weapons?.noise, whole),
+  (f) => (f.weapons?.noise === 0 ? 'danger' : ''));
+const turretVision = addValue('weapon-values', 'light', 'Night vision', (f) => or(f.turret_night_vision, onOff));
+updaters.push((f) => turretVision.closest('div').classList.toggle('empty', f.turret_night_vision == null));
+// The game can send an internal name, such as BEHR_LaserCannon_S5_100000000005.
+const weaponName = (name) => name.replace(/_\d{6,}$/, '').replaceAll('_', ' ');
+let shownWeapons;
+updaters.push((f) => {
+  const list = f.weapons?.list ?? [];
+  const key = JSON.stringify(list);
+  if (key === shownWeapons) return;
+  shownWeapons = key;
+  $('weapon-list').replaceChildren();
+  for (const weapon of list) {
+    const row = element('li', $('weapon-list'));
+    row.append(icon('weapon'));
+    element('span', row, weaponName(weapon.name));
+    element('span', row, weapon.ready ? 'Ready' : weapon.powered ? 'Not ready' : 'No power');
+    row.dataset.level = weapon.ready ? '' : 'off';
+  }
+});
+
+// ---- Pictures ----
+
+const svgElement = (tag, parent, attributes, text) => {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  if (text) node.textContent = text;
+  parent.append(node);
+  return node;
+};
+
+/** A drawing that can change with the frame and takes the colour of a health value. */
+function addPicture(svg, scale, pick, read) {
+  svgElement('circle', svg, { class: 'fade', r: 108 });
+  const craft = svgElement('g', svg, { class: 'craft', transform: `scale(${scale})` });
+  let shown;
+  updaters.push((f) => {
+    const drawing = pick(f);
+    if (drawing !== shown) {
+      shown = drawing;
+      craft.innerHTML = drawing;
+    }
+    setData(craft, 'level', leveled(read, vitalLevel)(f));
+  });
+}
+addPicture($('figure'), 1, (f) => FIGURES[f.context] ?? FIGURES.OnFoot, (f) => f.health);
+// A ship's own picture from the player's art folder comes first, then the picture for its kind.
+addPicture($('shield-map'), 0.88, (f) => shipPicture(f.ship?.class_name, f.ship?.name) ?? VEHICLES[f.ship?.kind] ?? VEHICLES.spaceship, (f) => f.ship?.health);
+
+const hull = $('hull').querySelector('output');
+updaters.push((f) => {
+  setText(hull, or(f.ship?.health, percent));
+  setData(hull, 'level', leveled((frame) => frame.ship?.health, vitalLevel)(f));
+});
+
+// Shield faces arrive as forward, aft, port, starboard.
+{
+  const [r, half] = [118, 38];
+  const point = (degrees) => {
+    const a = (degrees * Math.PI) / 180;
+    return `${(r * Math.cos(a)).toFixed(1)} ${(r * Math.sin(a)).toFixed(1)}`;
+  };
+  const faces = [
+    ['Fwd', -90, 0, -138, -38, 0], ['Aft', 90, 0, 140, -38, 0],
+    ['Port', 180, -158, 9, 0, -19], ['Stbd', 0, 158, 9, 0, -19],
+  ];
+  faces.forEach(([name, angle, x, y, dx, dy], index) => {
+    const group = svgElement('g', $('shield-map'), {});
+    const d = `M ${point(angle - half)} A ${r} ${r} 0 0 1 ${point(angle + half)}`;
+    svgElement('path', group, { d, class: 'base' });
+    const face = svgElement('path', group, { d, class: 'face', pathLength: 100 });
+    face.addEventListener('animationend', () => face.classList.remove('hit'));
+    svgElement('text', group, { x: x + dx, y: y + dy, class: 'caption' }, name);
+    const text = svgElement('text', group, { x, y });
+    let shown;
+    let glowAt = -Infinity;
+    updaters.push((f) => {
+      const value = f.shields[index];
+      const off = f.ship?.power?.shield_generators === false; // Empty shields are normal then, as in NAV.
+      setData(group, 'level', off ? 'off' : value === null ? '' : vitalLevel(value));
+      if (value === shown) return;
+      // A face that loses shield glows bright for a moment and fades back, unless the generators
+      // are off (the faces drain then) or Flash on hits is off. At most once in 1.5 s, so under
+      // steady fire the face still shows its warning or danger colour most of the time.
+      const now = performance.now();
+      if (settings.hitFlash && !off && value != null && shown != null && value < shown && now - glowAt >= 1500) {
+        glowAt = now;
+        face.classList.remove('hit');
+        void face.getBoundingClientRect(); // Restarts the glow if it is still running.
+        face.classList.add('hit');
+      }
+      shown = value;
+      setText(text, or(value, percent));
+      // Each face fills outward from its middle; an empty face hides, as a round end would leave a dot.
+      const filled = value ?? 0;
+      face.setAttribute('stroke-dasharray', `${filled} 100`);
+      face.setAttribute('stroke-dashoffset', `${-(100 - filled) / 2}`);
+      face.style.visibility = filled > 0 ? '' : 'hidden';
+    });
+  });
+}
+// The shield map's name, for screen readers: each face and its level. It is rewritten only when a
+// face moves SHIELD_LABEL_STEP points or changes level, so it is not a number that changes all the time.
+const SHIELD_LABEL_STEP = 5;
+{
+  let said = null; // { off, values, levels } as the name says them
+  updaters.push((f) => {
+    const off = f.ship?.power?.shield_generators === false;
+    const values = SHIELD_FACES.map((_, i) => f.shields[i] ?? null);
+    const levels = values.map((v) => (v === null ? null : vitalLevel(v)));
+    const moved = !said || off !== said.off || values.some((v, i) => levels[i] !== said.levels[i]
+      || (v === null) !== (said.values[i] === null) || Math.abs(v - said.values[i]) >= SHIELD_LABEL_STEP);
+    if (!moved) return;
+    said = { off, values, levels };
+    const faces = values.flatMap((v, i) => (v === null ? [] : [`${SHIELD_FACES[i].toLowerCase()} ${v}%${levels[i] ? ` (${levels[i]})` : ''}`]));
+    const label = off ? 'Ship, shield generators off' : faces.length ? `Ship. Shields: ${faces.join(', ')}` : 'Ship, no shield readings';
+    $('shield-map').setAttribute('aria-label', label);
+  });
+}
+
+// Every critical reading, named in the header whichever panels show.
+const lowestShield = (f) => {
+  if (f.ship?.power?.shield_generators === false) return null; // Empty shields are normal then.
+  const faces = f.shields.filter((v) => v != null);
+  return faces.length ? Math.min(...faces) : null;
+};
+const CRITICAL = [
+  ['Health', (f) => f.health, vitalLevel, percent],
+  ['Oxygen', (f) => f.oxygen, vitalLevel, percent],
+  ['Body temperature', (f) => f.body_temperature, bodyTemperatureLevel, (v) => `${one(v)} °C`],
+  ['Radiation', (f) => env(f)?.radiation, radiationLevel, two],
+  ['Hull', (f) => f.ship?.health, vitalLevel, percent],
+  ['Shields', lowestShield, vitalLevel, percent],
+  ['Hydrogen', (f) => f.hydro_fuel, fuelLevel, percent],
+  ['Quantum fuel', (f) => f.qt_fuel, fuelLevel, percent],
+];
+// A death or revival counts once: the first counter seen after connecting is only noted.
+const EVENT_MS = 8000;
+let lifeSeen = null;
+let event = null;
+function noteEvents(frame) {
+  const now = performance.now();
+  if (lifeSeen === null) lifeSeen = frame.life_seq;
+  const changed = frame.life_seq !== lifeSeen;
+  noteLife(frame, changed);
+  if (changed) {
+    lifeSeen = frame.life_seq;
+    event = frame.life === 'died' ? ['You died', 'danger', now] : ['Respawned', '', now];
+  }
+  if (frame.downed) event = ['You are downed', 'danger', now];
+  if (event && now - event[2] > EVENT_MS) event = null;
+}
+
+// Notices from the game's own log (live) or made up (mock). They show as toasts in the action
+// bar's title row, which holds no readings, so they never cover a value or a critical alert.
+const TOAST_MS = 6000;
+// The queue toast stays until "Hangar ready" replaces it; this is only in case that never comes.
+const HANGAR_QUEUE_MS = 120000;
+const HANGAR_READY_MS = 60000;
+const FADE_MS = 600;
+const toasts = new Map(); // key -> [item, timer]
+function toast(key, text, level = '', ms = TOAST_MS) {
+  const [old, timer] = toasts.get(key) ?? [];
+  clearTimeout(timer);
+  const item = old ?? element('li', $('toasts'));
+  item.classList.remove('out');
+  setText(item, text);
+  item.title = text;
+  setData(item, 'level', level);
+  const fade = () => {
+    item.classList.add('out');
+    toasts.set(key, [item, setTimeout(() => { item.remove(); toasts.delete(key); }, FADE_MS)]);
+  };
+  toasts.set(key, [item, setTimeout(fade, ms)]);
+}
+
+// Finished refinery jobs stay listed, across reconnects and restarts, until dismissed. Only live
+// ones are saved: mock data makes up a job every 30 s, and those must never join the real list.
+const REFINERY_KEY = 'refinery-done';
+const savedRefinery = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(REFINERY_KEY));
+    // A bad time would make the clock below throw, and stop the whole page from starting.
+    const valid = (job) => typeof job?.station === 'string' && Number.isFinite(job.at);
+    return Array.isArray(saved) ? saved.filter(valid) : [];
+  } catch {
+    return [];
+  }
+};
+let refinerySaved = true; // False on mock data or a replay.
+let refinery = savedRefinery();
+function useSavedRefinery(saved) {
+  refinerySaved = saved;
+  refinery = saved ? savedRefinery() : [];
+  drawRefinery();
+}
+const clock = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+function drawRefinery() {
+  $('refinery').hidden = refinery.length === 0;
+  setText($('refinery-count'), String(refinery.length));
+  const list = $('refinery-list');
+  list.replaceChildren();
+  refinery.forEach((job, index) => {
+    const row = element('li', list);
+    element('span', row, job.station);
+    element('time', row, clock.format(job.at));
+    const dismiss = element('button', row, 'Dismiss');
+    dismiss.type = 'button';
+    dismiss.addEventListener('click', () => setRefinery(refinery.filter((_, i) => i !== index)));
+  });
+  if (refinery.length === 0 && $('refinery-dialog').open) $('refinery-dialog').close();
+}
+function setRefinery(jobs) {
+  refinery = jobs;
+  if (refinerySaved) store(REFINERY_KEY, JSON.stringify(jobs));
+  drawRefinery();
+}
+$('refinery').addEventListener('click', () => $('refinery-dialog').showModal());
+$('refinery-clear').addEventListener('click', () => setRefinery([]));
+drawRefinery();
+
+// ---- Contracts and their objectives, from the game's log. The telemetry names only the tracked
+// contract and its top objective. Kept across reconnects and restarts like the refinery jobs, live
+// ones only. Each notice carries its log time, so reading the same log twice changes nothing.
+const CONTRACTS_KEY = 'contracts';
+const ENDED_KEEP_MS = 60 * 60 * 1000; // An ended contract stays listed for an hour.
+const STALE_MS = 3 * 24 * 60 * 60 * 1000; // No news for three days: the game has surely dropped it.
+const OBJECTIVE_STATES = ['active', 'complete', 'withdrawn'];
+const CONTRACT_KINDS = ['contract_accepted', 'contract_ended', 'contracts_active', 'objective'];
+// Outcomes the deck gives itself: the game had dropped the contract without a word.
+const GONE = 'gone';
+const savedContracts = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CONTRACTS_KEY));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+    const goodObjective = (o) => typeof o?.text === 'string' && OBJECTIVE_STATES.includes(o.state)
+      && Number.isFinite(o.at) && Number.isFinite(o.first);
+    const good = (c) => typeof c?.title === 'string' && Number.isFinite(c.at) && Number.isFinite(c.accepted)
+      && (c.ended === null || (typeof c.ended?.outcome === 'string' && Number.isFinite(c.ended.at)))
+      && c.objectives && typeof c.objectives === 'object' && Object.values(c.objectives).every(goodObjective);
+    return Object.fromEntries(Object.entries(saved).filter(([, c]) => good(c)));
+  } catch {
+    return {};
+  }
+};
+let contractsSaved = true; // False on mock data or a replay.
+let contracts = savedContracts();
+let trackedContract = null; // The mission id the telemetry's tracked contract matches, if one does.
+let trackedObjective = null;
+// Chosen before connecting: the log is read as soon as the connection starts, and its first
+// notices must land in the right list. Staying on the saved list keeps what is not saved yet.
+function useSavedContracts(saved) {
+  if (saved && contractsSaved) return;
+  contractsSaved = saved;
+  contracts = saved ? savedContracts() : {};
+  drawContracts();
+}
+// Listed: not ended an hour ago, not stale. Tracked first, then the newest.
+function listedContracts(now = Date.now()) {
+  return Object.entries(contracts)
+    .filter(([, c]) => (c.ended ? now - c.ended.at < ENDED_KEEP_MS : now - c.at < STALE_MS))
+    .sort(([a, x], [b, y]) => (b === trackedContract) - (a === trackedContract)
+      || Boolean(x.ended) - Boolean(y.ended) || y.accepted - x.accepted);
+}
+function noteContract(notice) {
+  const at = notice.at_unix_ms;
+  if (notice.kind === 'contracts_active') {
+    noteActiveContracts(notice);
+    return;
+  }
+  if (!Number.isFinite(at) || typeof notice.mission !== 'string') return;
+  // The game's own end message has no title: news only for a contract the deck knows.
+  if (notice.kind === 'contract_ended' && !notice.title && !contracts[notice.mission]) return;
+  // A made-up notice from mock data, still on its way when the player switched to the game.
+  if (contractsSaved && notice.mission.startsWith('mock-')) return;
+  const c = contracts[notice.mission] ??= { title: '', at, accepted: at, ended: null, objectives: {} };
+  c.at = Math.max(c.at, at);
+  if (notice.kind === 'contract_accepted') {
+    c.title = notice.title;
+    if (c.ended && c.ended.at < at) c.ended = null; // Taken again.
+    c.accepted = Math.max(c.accepted, at);
+  } else if (notice.kind === 'contract_ended') {
+    if (!c.title) c.title = notice.title;
+    if (!c.ended || c.ended.at < at) c.ended = { outcome: notice.outcome, at };
+  } else if (notice.kind === 'objective') {
+    if (c.ended?.outcome === GONE && c.ended.at < at) c.ended = null; // Not gone after all.
+    const o = c.objectives[notice.objective];
+    if (!o) c.objectives[notice.objective] = { text: notice.text, state: notice.state, at, first: at };
+    else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
+  }
+  saveContracts();
+}
+// A new game session lists the contracts it still has. One from an earlier session that is not on
+// the list was dropped by the game (abandoned, expired, lost with the server) without a notice.
+function noteActiveContracts(notice) {
+  const { since, missions } = notice;
+  if (!Number.isFinite(notice.at_unix_ms) || !Number.isFinite(since) || !Array.isArray(missions)) return;
+  const active = new Set(missions);
+  for (const [id, c] of Object.entries(contracts)) {
+    if (c.ended) continue;
+    if (active.has(id)) c.at = Math.max(c.at, since);
+    else if (c.at < since) c.ended = { outcome: GONE, at: notice.at_unix_ms };
+  }
+  saveContracts();
+}
+let contractsTimer;
+function saveContracts() {
+  // A log read from its start brings many notices at once: save and draw once they stop.
+  clearTimeout(contractsTimer);
+  contractsTimer = setTimeout(() => {
+    const now = Date.now();
+    for (const [id, c] of Object.entries(contracts)) {
+      if (c.ended ? now - c.ended.at >= ENDED_KEEP_MS : now - c.at >= STALE_MS) delete contracts[id];
+    }
+    if (contractsSaved) store(CONTRACTS_KEY, JSON.stringify(contracts));
+    drawContracts();
+  }, 150);
+}
+// Which listed contract the telemetry tracks: the one with its title, or if several share it (three
+// hauling contracts can), the one that has its top objective.
+function findTracked(f) {
+  let id = null;
+  let objective = null;
+  const title = mission(f)?.title;
+  const delivery = title ? objectiveText(mission(f).objective) ?? null : null;
+  if (title) {
+    const text = objectiveText(mission(f).objective);
+    const named = listedContracts().filter(([, c]) => c.title === title && !c.ended);
+    const withObjective = named.filter(([, c]) => Object.values(c.objectives).some((o) => o.text === text));
+    const match = named.length === 1 ? named[0] : withObjective.length === 1 ? withObjective[0] : null;
+    if (match) {
+      id = match[0];
+      objective = Object.entries(match[1].objectives).find(([, o]) => o.text === text)?.[0] ?? null;
+    }
+  }
+  if (id === trackedContract && objective === trackedObjective && delivery === trackedDelivery) return;
+  trackedDelivery = delivery;
+  trackedContract = id;
+  trackedObjective = objective;
+  drawContracts();
+}
+const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+// ---- Cargo planner (cargo.js holds the sums). Each cargo contract shows the boxes of each drop-off;
+// ticked contracts add up to a plan; with the FleetYards.net lookup on (Settings, off by default),
+// the plan is packed into the chosen ship's cargo grids. The deck's only connection beyond this PC.
+const SHIPS_KEY = 'ships-seen';
+const SHIP_CARGO_KEY = 'ship-cargo';
+const PLAN_SHIP_KEY = 'cargo-ship';
+const SHIP_CARGO_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+const LOOKUP_RETRY_MS = 60 * 60 * 1000;
+const LIMITS = [1, 2, 4, 8, 16, 32];
+const readObject = (key) => {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+};
+let shipsSeen = readObject(SHIPS_KEY); // class name -> { name, manufacturer, at }, live ships only
+let shipCargo = readObject(SHIP_CARGO_KEY); // class name -> { at, data } or { at, error }
+let planShip = localStorage.getItem(PLAN_SHIP_KEY);
+let currentShip = null; // { cls, name, manufacturer } of the ship in the newest frame
+let trackedDelivery = null; // The tracked contract's top objective, from the telemetry.
+let lookingUp = null;
+
+function noteShip(frame, waiting) {
+  const ship = waiting ? null : frame.ship;
+  const cls = ship?.class_name ?? null;
+  if (cls && cls !== currentShip?.cls) {
+    currentShip = { cls, name: ship.name, manufacturer: ship.manufacturer ?? '' };
+    if (frame.source === 'LIVE') {
+      shipsSeen[cls] = { name: ship.name, manufacturer: ship.manufacturer ?? '', at: Date.now() };
+      store(SHIPS_KEY, JSON.stringify(shipsSeen));
+    }
+    if ($('contracts-dialog').open) drawPlan();
+  }
+}
+// The ships to plan for: the one the player is in, then the ones flown before, newest first.
+function shipOptions() {
+  const seen = Object.entries(shipsSeen)
+    .filter(([, s]) => typeof s?.name === 'string')
+    .sort(([, a], [, b]) => (b.at ?? 0) - (a.at ?? 0))
+    .map(([cls, s]) => ({ cls, name: s.name, manufacturer: s.manufacturer ?? '' }));
+  return currentShip ? [currentShip, ...seen.filter((s) => s.cls !== currentShip.cls)] : seen;
+}
+const chosenShip = () => {
+  const options = shipOptions();
+  return options.find((s) => s.cls === planShip) ?? options[0] ?? null;
+};
+
+function setCargo(id, changes) {
+  const c = contracts[id];
+  if (!c) return;
+  c.cargo = { ...c.cargo, ...changes };
+  saveContracts();
+}
+const isCargoContract = (c) => /cargo|haul|shipment|freight/i.test(c.title)
+  || Object.values(c.objectives).some((o) => parseDelivery(o.text)) || Boolean(c.cargo?.scu);
+// A contract's loads (one a drop-off) and their boxes. The SCU comes from the game's notices, else
+// the tracked objective in the telemetry, else what the player typed.
+function cargoOf(id, c) {
+  const titled = boxLimitFromTitle(c.title);
+  const chosen = LIMITS.includes(c.cargo?.limit) ? c.cargo.limit : null;
+  const limit = chosen ?? titled?.limit ?? null;
+  let loads = Object.values(c.objectives).filter((o) => o.state === 'active').map((o) => parseDelivery(o.text)).filter((d) => d?.left > 0);
+  let source = 'game';
+  if (loads.length === 0 && id === trackedContract) {
+    const d = parseDelivery(trackedDelivery);
+    if (d?.left > 0) { loads = [d]; source = 'telemetry'; }
+  }
+  const typed = Number(c.cargo?.scu);
+  if (loads.length === 0 && Number.isFinite(typed) && typed > 0) {
+    loads = [{ left: Math.round(typed), total: Math.round(typed), commodity: null, to: null }];
+    source = 'you';
+  }
+  return {
+    limit, source, loads,
+    why: chosen ? 'chosen by you' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
+    boxes: limit ? loads.map((l) => splitBoxes(l.left, limit)) : [],
+  };
+}
+
+function drawContractCargo(id, c, item, steps) {
+  const info = cargoOf(id, c);
+  const line = element('div', item);
+  line.className = 'cargo';
+  const label = element('label', line, 'Boxes up to ');
+  const pick = element('select', label);
+  pick.dataset.focus = `limit ${id}`;
+  if (!info.limit) element('option', pick, '?').value = '';
+  for (const size of LIMITS) {
+    const option = element('option', pick, `${size} SCU`);
+    option.value = String(size);
+    option.selected = size === info.limit;
+  }
+  pick.addEventListener('change', () => setCargo(id, { limit: Number(pick.value) || null }));
+  element('span', line, `(${info.why})`).className = 'quiet';
+  if (info.source === 'telemetry') {
+    const d = info.loads[0];
+    element('span', line, `Tracked objective: ${d.left} SCU of ${d.commodity}${info.boxes[0] ? ` → ${boxText(info.boxes[0])}` : ''}`);
+  }
+  if (info.loads.length === 0 || info.source === 'you') {
+    const typed = element('label', line, info.source === 'you' ? 'SCU you entered ' : 'SCU not announced: track it in the mobiGlas, or enter it ');
+    const scu = element('input', typed);
+    scu.dataset.focus = `scu ${id}`;
+    Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', value: info.source === 'you' ? String(info.loads[0].left) : '' });
+    scu.addEventListener('change', () => setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null }));
+    if (info.source === 'you' && info.boxes[0]) element('span', line, `→ ${boxText(info.boxes[0])}`);
+  }
+  // The boxes of each announced drop-off, beside its objective.
+  if (info.source === 'game' && steps) {
+    for (const step of steps.children) {
+      const d = parseDelivery(step.dataset.text);
+      if (!d || d.left <= 0 || step.dataset.state !== 'active') continue;
+      element('small', step, info.limit ? `→ ${boxText(splitBoxes(d.left, info.limit))}` : '→ choose the box size');
+    }
+  }
+}
+
+function plannedLoad() {
+  const plan = { contracts: 0, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, noLimit: 0 };
+  for (const [id, c] of listedContracts()) {
+    if (!c.cargo?.plan || c.ended) continue;
+    plan.contracts += 1;
+    const info = cargoOf(id, c);
+    if (info.loads.length === 0) { plan.unknown += 1; continue; }
+    if (!info.limit) { plan.noLimit += 1; continue; }
+    info.loads.forEach((l, i) => {
+      plan.boxes = addBoxes(plan.boxes, info.boxes[i]);
+      plan.scu += l.left;
+      if (l.to) plan.drops.add(l.to);
+      if (l.commodity) plan.goods[l.commodity] = (plan.goods[l.commodity] ?? 0) + l.left;
+    });
+  }
+  return plan;
+}
+const goodHolds = (data) => (Array.isArray(data?.holds) ? data.holds.filter((h) => ['x', 'y', 'z', 'max_box']
+  .every((k) => Number.isFinite(h[k]) && h[k] >= 0) && h.x * h.y * h.z <= 200000) : []);
+
+async function lookUpShip(ship) {
+  lookingUp = ship.cls;
+  drawPlan();
+  try {
+    const data = await invoke('ship_cargo', { class_name: ship.cls, name: ship.name, manufacturer: ship.manufacturer });
+    shipCargo[ship.cls] = { at: Date.now(), data };
+  } catch (error) {
+    shipCargo[ship.cls] = { at: Date.now(), error: String(error) };
+  }
+  lookingUp = null;
+  store(SHIP_CARGO_KEY, JSON.stringify(shipCargo));
+  drawPlan();
+}
+
+/** Like grids grouped: "8 × 384 SCU (boxes up to 32 SCU): 480 of 3072 SCU used · 8 × 192 SCU (…): empty". */
+function gridSummary(holds) {
+  const groups = new Map();
+  for (const h of holds) {
+    const key = `${h.scu}|${h.max_box}`;
+    const g = groups.get(key) ?? { ...h, n: 0, used: 0 };
+    g.n += 1;
+    g.used += h.used;
+    groups.set(key, g);
+  }
+  return [...groups.values()].map((g) => {
+    const full = g.used >= g.n * g.scu;
+    const use = g.used === 0 ? 'empty' : full ? 'full' : `${g.used} of ${g.n * g.scu} SCU used`;
+    return `${g.n > 1 ? `${g.n} × ` : ''}${g.scu} SCU (boxes up to ${g.max_box} SCU): ${use}`;
+  }).join(' · ');
+}
+
+// The ship choice and Try again keep the keyboard focus through a redraw.
+function drawPlan() {
+  const panel = $('cargo-plan');
+  keepFocus(panel, buildPlan, () => panel.querySelector('[data-focus="ship"]') ?? $('contracts-clear'));
+}
+function buildPlan() {
+  const panel = $('cargo-plan');
+  const anyCargo = listedContracts().some(([, c]) => isCargoContract(c) && !c.ended);
+  panel.hidden = !anyCargo;
+  panel.replaceChildren();
+  if (!anyCargo) return;
+  element('h3', panel, 'Cargo plan');
+  const plan = plannedLoad();
+  if (plan.contracts === 0) {
+    element('p', panel, 'Tick cargo contracts to add up their boxes.').className = 'quiet';
+    return;
+  }
+  const count = boxCount(plan.boxes);
+  element('p', panel, `${plural(plan.contracts, 'contract')} · ${plan.scu} SCU in ${plural(count, 'box', 'boxes')} · ${plural(plan.drops.size, 'drop-off')}`).className = 'total';
+  if (count) element('p', panel, `Boxes: ${boxText(plan.boxes)}`).className = 'boxes';
+  const goods = Object.entries(plan.goods).sort(([, a], [, b]) => b - a).map(([name, scu]) => `${name} ${scu} SCU`);
+  if (goods.length) element('p', panel, goods.join(', '));
+  if (plan.unknown) element('p', panel, `${plural(plan.unknown, 'ticked contract')} without an SCU amount yet: not counted.`).className = 'warning';
+  if (plan.noLimit) element('p', panel, `${plural(plan.noLimit, 'ticked contract')} without a box size: not counted.`).className = 'warning';
+  element('p', panel, 'Boxes are an estimate: largest allowed box first, one load a drop-off.').className = 'quiet';
+  if (!count) return;
+
+  const fit = element('div', panel);
+  fit.className = 'fit';
+  if (!settings.fleetyards) {
+    element('p', fit, 'To check this load against a ship\'s cargo grids, turn on the FleetYards.net lookup in Settings › General.').className = 'quiet';
+    return;
+  }
+  const options = shipOptions();
+  const ship = chosenShip();
+  if (!ship) {
+    element('p', fit, 'Board a ship once while connected, and it can be chosen here.').className = 'quiet';
+    return;
+  }
+  const label = element('label', fit, 'Ship ');
+  const pick = element('select', label);
+  pick.dataset.focus = 'ship';
+  for (const s of options) {
+    const option = element('option', pick, s.name);
+    option.value = s.cls;
+    option.selected = s.cls === ship.cls;
+  }
+  pick.addEventListener('change', () => {
+    planShip = pick.value;
+    store(PLAN_SHIP_KEY, planShip);
+    drawPlan();
+  });
+  const cached = shipCargo[ship.cls];
+  const fresh = cached && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS);
+  if (lookingUp === ship.cls) {
+    element('p', fit, `Looking up the ${ship.name} on FleetYards.net… (this can take up to a minute)`).className = 'quiet';
+    return;
+  }
+  if (!fresh) {
+    if (!lookingUp) lookUpShip(ship);
+    return;
+  }
+  if (cached.error) {
+    element('p', fit, cached.error).className = 'warning';
+    const again = element('button', fit, 'Try again');
+    again.dataset.focus = 'retry';
+    again.type = 'button';
+    again.addEventListener('click', () => lookUpShip(ship));
+    return;
+  }
+  const holds = goodHolds(cached.data);
+  if (holds.length === 0) {
+    element('p', fit, `FleetYards.net lists no cargo grid for the ${ship.name}.`).className = 'warning';
+    return;
+  }
+  const result = packBoxes(plan.boxes, holds);
+  const capacity = holds.reduce((sum, h) => sum + h.x * h.y * h.z, 0);
+  const placed = boxScu(result.placed);
+  const largest = Math.max(...holds.map((h) => h.max_box));
+  if (boxCount(result.left) === 0) {
+    const verdict = element('p', fit, `Fits: ${placed} of ${capacity} SCU used, ${capacity - placed} spare.`);
+    verdict.className = 'verdict';
+    setData(verdict, 'level', 'good');
+  } else {
+    const verdict = element('p', fit, `Does not fit: ${boxText(result.left)} ${boxCount(result.left) === 1 ? 'box' : 'boxes'} left over.`);
+    verdict.className = 'verdict';
+    setData(verdict, 'level', 'danger');
+    const sizes = Object.keys(result.left).map(Number);
+    const tooBig = sizes.filter((size) => size > largest);
+    if (tooBig.length) {
+      element('p', fit, `The largest box the ${ship.name} takes is ${largest} SCU, so ${tooBig.map((size) => `${size} SCU`).join(' and ')} boxes can't go on it.`);
+    }
+    if (tooBig.length < sizes.length) {
+      const load = boxScu(plan.boxes);
+      element('p', fit, load > capacity
+        ? `This load is ${load} SCU: the ${ship.name} holds ${capacity} SCU.`
+        : placed >= capacity
+        ? `The grids are full (${capacity} SCU).`
+        : `The ${capacity - placed} SCU still free is split into gaps too small for them.`);
+    }
+  }
+  element('p', fit, `Grids: ${gridSummary(result.holds)}`).className = 'quiet';
+  element('p', fit, `Grids from FleetYards.net, ${clock.format(cached.at)}. Boxes packed upright, largest first: the game may fit them differently.`).className = 'quiet';
+}
+
+const OUTCOMES = {
+  complete: ['Complete', 'good'],
+  failed: ['Failed', 'danger'],
+  withdrawn: ['Withdrawn', ''],
+  abandoned: ['Abandoned', ''],
+  ended: ['Ended', ''],
+  [GONE]: ['No longer in the game', ''],
+};
+// What the objective marks (style.css draws them) say to a screen reader.
+const OBJECTIVE_WORDS = { complete: 'Done', withdrawn: 'Withdrawn' };
+function drawContracts() {
+  const listed = listedContracts();
+  const active = listed.filter(([, c]) => !c.ended).length;
+  setHidden($('contracts'), listed.length === 0);
+  setText($('contracts-count'), String(active));
+  $('contracts').title = `${active} active, ${listed.length - active} finished in the last hour`;
+  const list = $('contracts-list');
+  // A tick, box size or Dismiss keeps the keyboard focus through the redraw; after a Dismiss it goes
+  // to the first contract left.
+  keepFocus(list, () => drawContractList(list, listed), () => list.querySelector('[data-focus]') ?? $('contracts-clear'));
+  if (listed.length === 0 && $('contracts-dialog').open) $('contracts-dialog').close();
+  drawPlan();
+}
+function drawContractList(list, listed) {
+  list.replaceChildren();
+  for (const [id, c] of listed) {
+    const item = element('li', list);
+    if (id === trackedContract) item.dataset.tracked = '';
+    if (c.ended) item.dataset.ended = '';
+    const head = element('div', item);
+    head.className = 'head';
+    const cargo = isCargoContract(c) && !c.ended;
+    if (cargo) {
+      const tick = element('input', head);
+      Object.assign(tick, { type: 'checkbox', checked: Boolean(c.cargo?.plan), title: 'Add to the cargo plan' });
+      tick.dataset.focus = `plan ${id}`;
+      tick.setAttribute('aria-label', `Add ${c.title || 'this contract'} to the cargo plan`);
+      tick.addEventListener('change', () => setCargo(id, { plan: tick.checked }));
+    }
+    element('strong', head, c.title || 'Contract');
+    if (id === trackedContract) element('span', head, 'Tracked').className = 'tag';
+    if (c.ended) {
+      const [word, level] = OUTCOMES[c.ended.outcome] ?? [c.ended.outcome, ''];
+      const tag = element('span', head, word);
+      tag.className = 'tag';
+      setData(tag, 'level', level);
+    }
+    element('time', head, `${c.ended ? 'ended' : 'taken'} ${clock.format(c.ended?.at ?? c.accepted)}`);
+    const dismiss = element('button', head, 'Dismiss');
+    dismiss.type = 'button';
+    dismiss.dataset.focus = `dismiss ${id}`;
+    dismiss.setAttribute('aria-label', `Dismiss ${c.title || 'this contract'}`);
+    dismiss.addEventListener('click', () => {
+      delete contracts[id];
+      saveContracts();
+    });
+    const objectives = Object.entries(c.objectives).sort(([, a], [, b]) => a.first - b.first);
+    if (objectives.length === 0) {
+      element('p', item, 'No objectives announced yet.');
+      if (cargo) drawContractCargo(id, c, item, null);
+      continue;
+    }
+    const steps = element('ul', item);
+    for (const [key, o] of objectives) {
+      const step = element('li', steps, o.text);
+      step.dataset.state = o.state;
+      step.dataset.text = o.text;
+      const current = id === trackedContract && key === trackedObjective;
+      if (current) step.dataset.current = '';
+      const word = current ? 'Current' : OBJECTIVE_WORDS[o.state];
+      if (word) {
+        const said = document.createElement('span');
+        said.className = 'visually-hidden';
+        said.textContent = `${word}: `;
+        step.prepend(said);
+      }
+    }
+    if (cargo) drawContractCargo(id, c, item, steps);
+  }
+}
+$('contracts').addEventListener('click', () => {
+  drawContracts();
+  $('contracts-dialog').showModal();
+});
+$('contracts-clear').addEventListener('click', () => {
+  for (const [id, c] of Object.entries(contracts)) if (c.ended) delete contracts[id];
+  saveContracts();
+});
+drawContracts();
+
+// ---- The incident log: who did what to the player, to look back on and to send with a bug report.
+// From the game's log (crimes against the player, the player's ships destroyed or disabled, ships
+// the player destroyed, restricted areas) and from the telemetry (downed, died, respawned, red
+// alerts, missile warnings, CrimeStat). Kept 30 days, live ones only, like the contracts. Other
+// players' names stay in it and in what the player copies or saves; recordings drop them.
+const INCIDENTS_KEY = 'incidents';
+const INCIDENTS_SEEN_KEY = 'incidents-seen';
+const INCIDENT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_INCIDENT_ENTRIES = 3000;
+const INCIDENT_GAP_MS = 3 * 60 * 1000; // Entries this close together tell one story.
+const MAX_INCIDENTS_SHOWN = 200;
+const FRESH_MS = 60000; // A log notice this new is news: a toast. Older ones are only listed.
+const CONTEXT_MS = 10000; // A log notice this new gets the telemetry's place and ship.
+const INCIDENT_KINDS = ['crime_against_you', 'vehicle_destroyed', 'restricted_area'];
+let gameVersion = null; // { version, build }, from the head of the game's log.
+// The Incidents button's badge, added to art.js's ICONS.
+ICONS.badge ??= '<path d="M12 2.8 19.2 5.6v5.6c0 4.6-3 8.2-7.2 9.9-4.2-1.7-7.2-5.3-7.2-9.9V5.6z"/><path d="m12 7.6 1.3 2.7 2.9.4-2.1 2 .5 2.9-2.6-1.4-2.6 1.4.5-2.9-2.1-2 2.9-.4z"/>';
+
+// Entries older than INCIDENT_KEEP_MS go, from what is loaded as well as from what is saved.
+const youngEnough = (at, now = Date.now()) => now - at < INCIDENT_KEEP_MS;
+const savedIncidents = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INCIDENTS_KEY));
+    const good = (e) => typeof e?.key === 'string' && typeof e.kind === 'string' && Number.isFinite(e.at) && youngEnough(e.at);
+    return Array.isArray(saved) ? saved.filter(good).sort((a, b) => a.at - b.at) : [];
+  } catch {
+    return [];
+  }
+};
+// Deleted entries, key -> the entry's time. The game's log is read again on every connection, so
+// without this a deleted incident would come back. Kept as long as the entry would have been.
+const INCIDENTS_DELETED_KEY = 'incidents-deleted';
+const savedDeleted = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INCIDENTS_DELETED_KEY));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return new Map();
+    return new Map(Object.entries(saved).filter(([, at]) => Number.isFinite(at) && youngEnough(at)));
+  } catch {
+    return new Map();
+  }
+};
+let incidentsSaved = true; // False on mock data or a replay.
+let incidents = [];
+let incidentKeys = new Set(); // The keys in `incidents`, to find the same log read again at once.
+let incidentsDeleted = savedDeleted();
+const setIncidents = (list) => {
+  incidents = list;
+  incidentKeys = new Set(list.map((e) => e.key));
+};
+setIncidents(savedIncidents());
+let incidentsSeen = Number(localStorage.getItem(INCIDENTS_SEEN_KEY)) || 0;
+// Chosen before connecting, like the contracts: the log's first notices must land in the right list.
+function useSavedIncidents(saved) {
+  if (saved && incidentsSaved) return;
+  if (incidentsDue !== null) { // Save what is waiting to be saved before the list is swapped.
+    clearTimeout(incidentsTimer);
+    flushIncidents();
+  }
+  incidentsSaved = saved;
+  setIncidents(saved ? savedIncidents() : []);
+  incidentsDeleted = saved ? savedDeleted() : new Map();
+  fight = null;
+  drawIncidents();
+}
+// Saved and drawn once changes stop for `wait` ms, and at the latest INCIDENT_SAVE_MAX_MS after the
+// first unsaved one, so a long fight that keeps changing its entry is still saved now and then.
+const INCIDENT_SAVE_MAX_MS = 5000;
+let incidentsTimer;
+let incidentsDue = null; // When the oldest unsaved change came, or null.
+function saveIncidents(wait = 150) {
+  const now = performance.now();
+  incidentsDue ??= now;
+  clearTimeout(incidentsTimer);
+  incidentsTimer = setTimeout(flushIncidents, Math.max(0, Math.min(wait, incidentsDue + INCIDENT_SAVE_MAX_MS - now)));
+}
+function flushIncidents() {
+  incidentsDue = null;
+  const now = Date.now();
+  setIncidents(incidents.filter((e) => youngEnough(e.at, now)).slice(-MAX_INCIDENT_ENTRIES));
+  for (const [key, at] of incidentsDeleted) if (!youngEnough(at, now)) incidentsDeleted.delete(key);
+  if (incidentsSaved) {
+    store(INCIDENTS_KEY, JSON.stringify(incidents));
+    store(INCIDENTS_DELETED_KEY, JSON.stringify(Object.fromEntries(incidentsDeleted)));
+  }
+  drawIncidents();
+}
+// Where the player was and what they flew, from the newest frame.
+function incidentContext() {
+  const f = latest;
+  if (!f) return null;
+  return {
+    location: f.location ?? null,
+    jurisdiction: f.pilot?.jurisdiction ?? null,
+    ship: f.ship?.name ?? null,
+    health: f.health ?? null,
+    oxygen: f.oxygen ?? null,
+    hull: f.ship?.health ?? null,
+    shields: f.shields,
+  };
+}
+function addIncident(entry) {
+  // The same log read again, an entry the player deleted, or one too old to keep.
+  if (incidentKeys.has(entry.key) || incidentsDeleted.has(entry.key) || !youngEnough(entry.at)) return null;
+  const full = { version: gameVersion, ...entry };
+  // In time order: new entries nearly always go last, so the place is found from the end.
+  let at = incidents.length;
+  while (at > 0 && incidents[at - 1].at > full.at) at -= 1;
+  incidents.splice(at, 0, full);
+  incidentKeys.add(full.key);
+  saveIncidents();
+  return full;
+}
+let telemetryCount = 0;
+const addFromTelemetry = (kind, fields = {}) => {
+  const at = Date.now();
+  telemetryCount += 1;
+  return addIncident({ key: `${kind}|${at}|${telemetryCount}`, kind, at, source: 'telemetry', context: incidentContext(), ...fields });
+};
+
+const tidyName = (name) => name.replace(/_\d{9,}$/, '').replaceAll('_', ' ');
+const isEntity = (name) => /_\d{9,}$/.test(name);
+const killerName = (name) => (isEntity(name) ? `${tidyName(name)} (game entity)` : name);
+const REASONS = {
+  Combat: 'in combat',
+  Collision: 'in a collision',
+  SelfDestruct: 'by self-destruct',
+  ShipItemCritical: 'by a critical ship part',
+  GameRules: 'by the game (such as despawn)',
+  Ejection: 'after the crew ejected',
+};
+
+// The last 30 s of the telemetry, to tell what led up to being downed or dying.
+const LEAD_UP_MS = 30000;
+const SAMPLE_MS = 250;
+let samples = [];
+function sampleLeadUp(frame, waiting) {
+  const now = Date.now();
+  if (waiting) return;
+  if (samples.length && now - samples[samples.length - 1].t < SAMPLE_MS) return;
+  const hit = frame.ship?.conditions?.hit;
+  samples.push({
+    t: now,
+    ship: frame.ship?.name ?? null,
+    health: frame.health ?? null,
+    oxygen: frame.oxygen ?? null,
+    radiation: frame.environment?.radiation ?? null,
+    hull: frame.ship?.health ?? null,
+    hit: hit === 'minor' || hit === 'major',
+    sink: frame.ship?.vertical_speed_ms ?? null,
+  });
+  samples = samples.filter((s) => now - s.t <= LEAD_UP_MS);
+}
+function leadUp() {
+  const now = Date.now();
+  const s = samples.filter((x) => now - x.t <= LEAD_UP_MS);
+  if (s.length < 2) return null;
+  const values = (key) => s.map((x) => x[key]).filter((v) => v != null);
+  const low = (key) => (values(key).length ? Math.min(...values(key)) : null);
+  const high = (key) => (values(key).length ? Math.max(...values(key)) : null);
+  const firstLast = (key) => { const v = values(key); return v.length ? [v[0], v[v.length - 1]] : null; };
+  let hits = 0;
+  let injuries = 0;
+  let hullDrop = 0;
+  s.forEach((x, i) => {
+    const before = s[i - 1];
+    if (x.hit && !before?.hit) hits += 1;
+    if (before?.health != null && x.health != null && before.health - x.health >= SUDDEN_HEALTH_DROP) injuries += 1;
+    if (before?.hull != null && x.hull != null) hullDrop = Math.max(hullDrop, before.hull - x.hull);
+  });
+  const ship = [...s].reverse().find((x) => x.ship)?.ship ?? null;
+  const oxygen = low('oxygen');
+  const radiation = high('radiation');
+  const fall = low('sink');
+  let cause = 'No clear cause in the telemetry';
+  if (hits > 0) cause = ship ? 'Your ship was under fire' : 'You were hit';
+  else if (hullDrop >= 25) cause = 'Sudden hull loss with no hits: a collision or crash?';
+  else if (oxygen === 0) cause = 'Oxygen ran out';
+  else if (radiation != null && radiation >= 0.7) cause = 'High radiation';
+  else if (injuries > 0) cause = 'Sudden injury with no hit light: shot on foot, a fall or an impact?';
+  return {
+    seconds: Math.round((s[s.length - 1].t - s[0].t) / 1000),
+    cause, ship, hits, injuries, hull_drop: hullDrop,
+    health: firstLast('health'), hull: firstLast('hull'), oxygen_low: oxygen, radiation_high: radiation,
+    fastest_sink_ms: fall != null && fall < 0 ? -fall : null,
+  };
+}
+function leadUpText(l) {
+  if (!l) return '';
+  const parts = [];
+  if (l.hits) parts.push(plural(l.hits, 'hit'));
+  if (l.health && l.health[0] !== l.health[1]) parts.push(`health ${l.health[0]} → ${l.health[1]}%`);
+  if (l.hull && l.hull[0] !== l.hull[1]) parts.push(`hull ${l.hull[0]} → ${l.hull[1]}%`);
+  if (l.oxygen_low != null && l.oxygen_low < 50) parts.push(`oxygen down to ${l.oxygen_low}%`);
+  if (l.radiation_high != null && l.radiation_high >= 0.3) parts.push(`radiation up to ${two(l.radiation_high)}`);
+  if (l.fastest_sink_ms != null && l.fastest_sink_ms >= 10) parts.push(`falling up to ${whole(l.fastest_sink_ms)} m/s`);
+  const details = parts.join(', ');
+  const stop = /[.?]$/.test(l.cause) ? '' : '.';
+  return `Last ${l.seconds} s: ${l.cause}${details ? `${stop} ${details[0].toUpperCase()}${details.slice(1)}` : ''}`;
+}
+
+// A red alert is one entry, kept up to date while it lasts.
+const FIGHT_SAVE_MS = 2000;
+let fight = null;
+let fightHitLit = false;
+function noteFight(frame, waiting) {
+  const ship = waiting ? null : frame.ship;
+  const hit = ship?.conditions?.hit;
+  const lit = hit === 'minor' || hit === 'major';
+  if (combat.raised) {
+    fight = addFromTelemetry('fire', {
+      until: Date.now(), hits: 0, missiles: 0,
+      shields_before: beforeFire?.shields ?? null, hull_before: beforeFire?.ship?.health ?? null,
+      shields_low: frame.shields.slice(), hull_low: ship?.health ?? null,
+    });
+  }
+  if (fight) {
+    if (lit && !fightHitLit) { fight.hits += 1; fight.until = Date.now(); }
+    if (combat.newMissile) fight.missiles += 1;
+    if (!waiting) {
+      fight.shields_low = fight.shields_low.map((v, i) => (frame.shields[i] == null ? v : v == null ? frame.shields[i] : Math.min(v, frame.shields[i])));
+      if (ship?.health != null) fight.hull_low = fight.hull_low == null ? ship.health : Math.min(fight.hull_low, ship.health);
+    }
+    // Not every frame of a fight: a new hit or missile asks for a save a little later, and the
+    // end of the alert at once. saveIncidents() also saves a long fight now and then.
+    if ((lit && !fightHitLit) || combat.newMissile) saveIncidents(FIGHT_SAVE_MS);
+    if (!combat.red) { saveIncidents(); fight = null; }
+  } else if (combat.newMissile) {
+    addFromTelemetry('missile');
+  }
+  fightHitLit = lit;
+}
+
+// Downed, died, respawned and CrimeStat, from the telemetry.
+let downedAt = -Infinity;
+let crimeSeen = null;
+function noteLife(frame, changed) {
+  if (changed) {
+    if (frame.life === 'died') addFromTelemetry('died', { lead_up: leadUp() });
+    else addFromTelemetry('respawned');
+  }
+  if (frame.downed && Date.now() - downedAt > 5000) {
+    downedAt = Date.now();
+    addFromTelemetry('downed', { lead_up: leadUp() });
+  }
+  const crime = frame.pilot?.crime_stat;
+  if (crime != null && liveContext !== 'Menu') {
+    if (crimeSeen != null && crime !== crimeSeen) addFromTelemetry('crimestat', { from: crimeSeen, to: crime });
+    crimeSeen = crime;
+  }
+}
+
+function noteIncident(notice) {
+  const at = notice.at_unix_ms;
+  if (!Number.isFinite(at)) return;
+  // A made-up notice from mock data, still on its way when the player switched to the game.
+  if (incidentsSaved && [notice.by, notice.vehicle].some((name) => name?.startsWith('Mock'))) return;
+  const { kind, at_unix_ms: _, ...fields } = notice;
+  const key = `${kind}|${at}|${notice.by ?? ''}|${notice.crime ?? notice.vehicle ?? notice.relocated}`;
+  const context = Math.abs(Date.now() - at) < CONTEXT_MS ? incidentContext() : null;
+  const added = addIncident({ key, kind, at, source: 'log', context, ...fields });
+  if (!added || !connected || Date.now() - at > FRESH_MS) return;
+  if (kind === 'crime_against_you') {
+    toast(`crime ${key}`, `${notice.by} committed ${notice.crime} against you`, 'danger', 15000);
+  } else if (kind === 'vehicle_destroyed' && notice.yours) {
+    toast(`ship ${key}`, `${tidyName(notice.class)} ${notice.destroyed ? 'destroyed' : 'disabled'}${notice.by ? ` by ${killerName(notice.by)}` : ''}`, 'danger', 15000);
+  }
+}
+
+// One line for an entry, as the list and the report show it.
+function incidentText(e) {
+  switch (e.kind) {
+    case 'crime_against_you': return `${e.by} committed ${e.crime} against you`;
+    case 'vehicle_destroyed': {
+      const what = e.destroyed ? 'destroyed' : 'disabled';
+      const how = REASONS[e.reason] ?? `(${e.reason})`;
+      if (e.yours) return `Your ${tidyName(e.class)} was ${what} ${how}${e.by ? ` by ${killerName(e.by)}` : ''}`;
+      const ship = tidyName(e.class);
+      return `You ${what} ${/^[aeiou]/i.test(ship) ? 'an' : 'a'} ${ship} ${how}`;
+    }
+    case 'restricted_area': return e.relocated ? 'You were moved out of a restricted area' : 'Restricted area warning: vehicles will be impounded';
+    case 'died': return 'You died';
+    case 'downed': return 'You were downed';
+    case 'respawned': return 'You respawned';
+    case 'missile': return 'Missile warning';
+    case 'crimestat': return `CrimeStat ${e.from} → ${e.to}`;
+    case 'fire': {
+      const parts = [`${plural(e.hits, 'hit')} over ${duration(Math.max(1, Math.round((e.until - e.at) / 1000)))}`];
+      if (e.missiles) parts.push(plural(e.missiles, 'missile warning'));
+      const before = e.shields_before ?? [];
+      const faces = (e.shields_low ?? []).flatMap((v, i) => (before[i] != null && v != null && before[i] - v >= 2 ? [`${SHIELD_FACES[i]} shield ${before[i]} → ${v}%`] : []));
+      parts.push(...faces);
+      if (e.hull_before != null && e.hull_low != null && e.hull_low < e.hull_before) parts.push(`hull ${e.hull_before} → ${e.hull_low}%`);
+      return `Under fire${e.context?.ship ? ` in ${e.context.ship}` : ''}: ${parts.join(', ')}`;
+    }
+    default: return e.kind;
+  }
+}
+const againstYou = (e) => !(e.kind === 'vehicle_destroyed' && !e.yours);
+// How much an entry says, for the incident's headline: the worst one names it.
+const WEIGHT = (e) => ({
+  died: 10, downed: 7, crime_against_you: e.crime === 'Homicide' ? 9 : 6, crimestat: 4, fire: 5, missile: 3,
+  restricted_area: 2, respawned: 1, vehicle_destroyed: e.yours ? (e.destroyed ? 8 : 6) : 2,
+}[e.kind] ?? 0);
+function headline(entries) {
+  const top = entries.reduce((a, b) => (WEIGHT(b) > WEIGHT(a) ? b : a));
+  if (top.kind !== 'died' && top.kind !== 'downed') return incidentText(top);
+  const word = top.kind === 'died' ? 'You died' : 'You were downed';
+  // Only what happened close to it explains it: a crime a few minutes before may be another story.
+  const near = (e, before, after) => e.at >= top.at - before && e.at <= top.at + after;
+  const homicide = entries.find((e) => e.kind === 'crime_against_you' && e.crime === 'Homicide' && near(e, 60000, 30000));
+  if (homicide) return `${word}: ${homicide.by} committed Homicide`;
+  const ship = entries.find((e) => e.kind === 'vehicle_destroyed' && e.yours && e.destroyed && near(e, 60000, 30000));
+  if (ship) return `${word}: ${incidentText(ship)}`;
+  const crime = entries.findLast((e) => e.kind === 'crime_against_you' && near(e, 60000, 5000));
+  if (crime) return `${word}: ${incidentText(crime)}`;
+  return top.lead_up ? `${word}: ${top.lead_up.cause}` : word;
+}
+const entryEnd = (e) => e.until ?? e.at;
+function groupedIncidents(all) {
+  const shown = $('incidents-filter').value === 'all' ? incidents : incidents.filter(againstYou);
+  const groups = [];
+  for (const e of shown) {
+    const last = groups[groups.length - 1];
+    if (last && e.at - last.end <= INCIDENT_GAP_MS) {
+      last.entries.push(e);
+      last.end = Math.max(last.end, entryEnd(e));
+    } else {
+      groups.push({ entries: [e], start: e.at, end: entryEnd(e) });
+    }
+  }
+  // A respawn alone, or a missile warning alone, is not worth an incident.
+  const kept = groups.filter((g) => g.entries.some((e) => WEIGHT(e) >= 2 && !(e.kind === 'missile' && g.entries.length === 1)));
+  kept.reverse(); // Newest first.
+  return all ? kept : kept.slice(0, MAX_INCIDENTS_SHOWN);
+}
+const placeOf = (g) => {
+  const c = g.entries.map((e) => e.context).find((x) => x?.location || x?.jurisdiction);
+  return c ? [c.location, c.jurisdiction].filter(Boolean).join(' · ') : '';
+};
+const utc = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+const utcTime = (ms) => utc(ms).slice(11);
+const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const localStamp = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const versionText = (v) => (v ? `${v.version}${v.build ? `, build ${v.build}` : ''}` : 'not known');
+
+function reportText(groups) {
+  const lines = [
+    'Pedestrian Flight Deck incident report',
+    `Made ${utc(Date.now())} UTC. Times are UTC, local time in brackets.`,
+    'Sources: [log] the game\'s Game.log notices, [telemetry] the game\'s telemetry, as the deck received them.',
+  ];
+  for (const g of groups) {
+    lines.push('', `=== ${utc(g.start)} UTC (${localStamp.format(g.start)} local): ${headline(g.entries)}`);
+    lines.push(`Game version: ${versionText(g.entries.find((e) => e.version)?.version ?? null)}`);
+    const place = placeOf(g);
+    if (place) lines.push(`Where: ${place}`);
+    for (const e of g.entries) {
+      lines.push(`${utcTime(e.at)}  [${e.source}] ${incidentText(e)}`);
+      if (e.kind === 'vehicle_destroyed') {
+        lines.push(`          as logged: vehicle ${e.vehicle}, reason ${e.reason}, killer ${e.by ?? (e.by_you ? 'you' : 'not named')}`);
+      }
+      if (e.lead_up) lines.push(`          ${leadUpText(e.lead_up)}`);
+      const c = e.context;
+      if (c && e.kind !== 'fire' && (c.ship || c.health != null)) {
+        const state = [c.ship && `in ${c.ship}`, c.health != null && `health ${c.health}%`, c.hull != null && `hull ${c.hull}%`].filter(Boolean);
+        if (state.length) lines.push(`          then: ${state.join(', ')}`);
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+function reportJson(groups) {
+  return JSON.stringify({
+    app: 'Pedestrian Flight Deck',
+    made_utc: new Date().toISOString(),
+    note: 'Times are Unix milliseconds, UTC. source "log" is from Game.log, "telemetry" from the game telemetry.',
+    incidents: groups.map((g) => ({
+      start_utc: new Date(g.start).toISOString(),
+      end_utc: new Date(g.end).toISOString(),
+      headline: headline(g.entries),
+      entries: g.entries.map((e) => ({ ...e, text: incidentText(e) })),
+    })),
+  }, null, 2);
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const box = element('textarea', document.body, text);
+    box.select();
+    document.execCommand('copy');
+    box.remove();
+  }
+}
+const reportStem = (groups) => `Incident report ${utc(groups[groups.length - 1]?.start ?? Date.now()).replaceAll(':', '-')} UTC`;
+async function exportIncidents(groups, how) {
+  const result = $('incidents-result');
+  if (groups.length === 0) { setText(result, 'Nothing to export.'); return; }
+  try {
+    if (how === 'copy') {
+      await copyText(reportText(groups));
+      setText(result, `Copied ${plural(groups.length, 'incident')} as text.`);
+    } else {
+      const path = await invoke('save_incident_report', { stem: reportStem(groups), text: reportText(groups), json: reportJson(groups) });
+      setText(result, `Saved to ${path}, with a .json copy beside it.`);
+    }
+  } catch (error) {
+    setText(result, String(error));
+  }
+}
+
+const IMPORTANT = new Set(['died', 'downed', 'crime_against_you']);
+const isNews = (e) => e.at > incidentsSeen && (IMPORTANT.has(e.kind) || (e.kind === 'vehicle_destroyed' && e.yours));
+let deleteIncidentArmed = null; // [start, timer]: Delete needs a second click.
+function drawIncidents() {
+  const fresh = incidents.filter(isNews).length;
+  setHidden($('incidents-new'), fresh === 0);
+  setText($('incidents-new'), String(fresh));
+  $('incidents').title = fresh ? `Incidents: ${fresh} new` : 'Incidents';
+  $('incidents').setAttribute('aria-label', fresh ? `Incidents, ${fresh} new` : 'Incidents');
+  if (!$('incidents-dialog').open) return;
+  // The list is redrawn on every save, during a fight too: a button keeps the keyboard focus.
+  const list = $('incidents-list');
+  keepFocus(list, () => drawIncidentList(list), () => list.querySelector('[data-focus]') ?? $('incidents-copy'));
+}
+function drawIncidentList(list) {
+  const groups = groupedIncidents(false);
+  list.replaceChildren();
+  if (groups.length === 0) element('li', list, 'Nothing yet. Crimes against you, lost ships, deaths and red alerts are listed here.').className = 'none';
+  for (const g of groups) {
+    const item = element('li', list);
+    const level = g.entries.some((e) => WEIGHT(e) >= 6) ? 'danger' : 'warning';
+    setData(item, 'level', level);
+    const head = element('div', item);
+    head.className = 'head';
+    element('strong', head, headline(g.entries));
+    element('time', head, localStamp.format(g.start)).title = `${utc(g.start)} UTC`;
+    const buttons = [['Copy', () => exportIncidents([g], 'copy')], ['Save', () => exportIncidents([g], 'save')]];
+    for (const [label, act] of buttons) {
+      const button = element('button', head, label);
+      button.type = 'button';
+      button.dataset.focus = `${label} ${g.start}`;
+      button.addEventListener('click', act);
+    }
+    const remove = element('button', head, deleteIncidentArmed?.[0] === g.start ? 'Really delete?' : 'Delete');
+    remove.type = 'button';
+    remove.dataset.focus = `Delete ${g.start}`;
+    remove.addEventListener('click', () => {
+      if (deleteIncidentArmed?.[0] === g.start) {
+        clearTimeout(deleteIncidentArmed[1]);
+        deleteIncidentArmed = null;
+        const gone = new Set(g.entries.map((e) => e.key));
+        for (const e of g.entries) incidentsDeleted.set(e.key, e.at); // So reading the log again does not bring them back.
+        setIncidents(incidents.filter((e) => !gone.has(e.key)));
+        saveIncidents();
+        return;
+      }
+      if (deleteIncidentArmed) clearTimeout(deleteIncidentArmed[1]);
+      deleteIncidentArmed = [g.start, setTimeout(() => { deleteIncidentArmed = null; drawIncidents(); }, 3000)];
+      drawIncidents();
+    });
+    const place = placeOf(g);
+    if (place) element('p', item, place).className = 'where';
+    const steps = element('ul', item);
+    for (const e of g.entries) {
+      const step = element('li', steps);
+      step.dataset.kind = e.kind;
+      element('time', step, timeOfDay.format(e.at)).title = `${utc(e.at)} UTC`;
+      const text = element('span', step, incidentText(e));
+      if (e.lead_up) element('small', text, leadUpText(e.lead_up));
+      element('span', step, e.source).className = 'source';
+    }
+  }
+}
+$('incidents').append(icon('badge'));
+$('incidents').addEventListener('click', () => {
+  incidentsSeen = Date.now();
+  store(INCIDENTS_SEEN_KEY, String(incidentsSeen));
+  setText($('incidents-result'), '');
+  $('incidents-dialog').showModal();
+  drawIncidents();
+});
+$('incidents-filter').addEventListener('change', drawIncidents);
+$('incidents-copy').addEventListener('click', () => exportIncidents(groupedIncidents(true).reverse(), 'copy'));
+$('incidents-save').addEventListener('click', () => exportIncidents(groupedIncidents(true).reverse(), 'save'));
+drawIncidents();
+
+function onNotice(notice) {
+  if (CONTRACT_KINDS.includes(notice.kind)) {
+    noteContract(notice);
+  } else if (INCIDENT_KINDS.includes(notice.kind)) {
+    noteIncident(notice);
+  } else if (notice.kind === 'game_version') {
+    gameVersion = { version: notice.version, build: notice.build ?? null };
+  } else if (notice.kind === 'refinery_done') {
+    // Kept even while the telemetry is away ("No recent data"): the job is done either way.
+    setRefinery([...refinery, { station: notice.station, at: Date.now() }]);
+    if (connected) toast(`refinery ${Date.now()}`, `Refinery job done at ${notice.station}`, 'good');
+  } else if (!connected) {
+    return; // A hangar notice is news only now, and the toasts' row shows only while connected.
+  } else if (notice.kind === 'hangar_ready') {
+    toast('hangar', 'Hangar ready', 'good', HANGAR_READY_MS); // Replaces the queue toast.
+  } else if (notice.kind === 'hangar_queue') {
+    toast('hangar', notice.place ? `Hangar queue: place ${notice.place}` : 'Joined hangar queue', '', HANGAR_QUEUE_MS);
+  }
+}
+// What the banner last told a screen reader about: it is told of changes only (tellScreenReader).
+let criticalSaid = new Set();
+let warningsSaid = { gear: false, sink: false };
+let eventSaid = null;
+function drawBanner(frame, waiting) {
+  const critical = waiting ? [] : CRITICAL.flatMap(([name, read, level, format]) => {
+    const value = read(frame);
+    return value != null && level(value) === 'critical' ? [[name, `${name} ${format(value)}`]] : [];
+  });
+  const found = critical.map(([, text]) => text);
+  if (!waiting && ground.gear) found.unshift(`Gear up, ${or(frame.ship.radar_altitude_m, metres)}`);
+  setHidden($('critical'), found.length === 0);
+  setText($('critical'), found.length ? `Critical: ${found.join(', ')}` : '');
+  if ($('critical').title !== $('critical').textContent) $('critical').title = $('critical').textContent;
+  setHidden($('event'), !event);
+  setText($('event'), event?.[0] ?? '');
+  if ($('event').title !== $('event').textContent) $('event').title = $('event').textContent;
+  setData($('event'), 'level', event?.[1] ?? '');
+  setHidden($('sink-rate'), waiting || !ground.sink);
+  setHidden($('paused'), waiting || !frame.paused);
+  setHidden($('banner'), [$('critical'), $('event'), $('sink-rate'), $('paused')].every((line) => line.hidden));
+  tellBannerChanges(critical.map(([name]) => name), waiting);
+}
+// Names, not numbers: a reading that turns critical or stops being critical, a warning that starts,
+// and a new event. Waiting clears what was said without a word, as everything is from before then.
+function tellBannerChanges(names, waiting) {
+  const now = new Set(names);
+  if (!waiting) {
+    const started = names.filter((name) => !criticalSaid.has(name));
+    const ended = [...criticalSaid].filter((name) => !now.has(name));
+    if (started.length) tellScreenReader(`Critical: ${started.join(', ')}`);
+    if (ended.length) tellScreenReader(`${ended.join(', ')} no longer critical`);
+    if (ground.gear && !warningsSaid.gear) tellScreenReader('Gear up');
+    if (ground.sink && !warningsSaid.sink) tellScreenReader('Sink rate');
+    if (event && event[0] !== eventSaid) tellScreenReader(event[0]);
+  }
+  criticalSaid = now;
+  warningsSaid = { gear: !waiting && ground.gear, sink: !waiting && ground.sink };
+  eventSaid = event?.[0] ?? null;
+}
+
+// ---- For screen readers: one alert line, always in the page (#announcer), written only when
+// something starts or ends, never with numbers that change every frame. A message said in the last
+// ANNOUNCE_REPEAT_MS is not said again, and the messages of one moment are said together.
+const ANNOUNCE_REPEAT_MS = 2500;
+const announcedAt = new Map(); // Message -> when it was last said.
+let announcing = [];
+function tellScreenReader(message) {
+  const now = performance.now();
+  if (now - (announcedAt.get(message) ?? -Infinity) < ANNOUNCE_REPEAT_MS) return;
+  announcedAt.set(message, now);
+  announcing.push(message);
+  if (announcing.length > 1) return;
+  setTimeout(() => {
+    $('announcer').textContent = announcing.join('. ');
+    announcing = [];
+  }, 100);
+}
+
+// The context tabs follow the game. A change must last SWITCH_DELAY_MS, so that a moment in
+// between, such as leaving one seat for another, does not flash another layout. A tab that the
+// player picks stays until the game's context changes.
+const SWITCH_DELAY_MS = 750;
+let liveContext = 'Menu';
+let candidate = null;
+let pinned = null;
+function settle(next) {
+  const now = performance.now();
+  if (next === liveContext || liveContext === 'Menu') {
+    liveContext = next;
+    candidate = null;
+    return;
+  }
+  if (candidate?.context !== next) candidate = { context: next, since: now };
+  if (now - candidate.since >= SWITCH_DELAY_MS) {
+    liveContext = next;
+    candidate = null;
+  }
+}
+function showContext() {
+  if (pinned && pinned.from !== liveContext) pinned = null;
+  setContext(pinned?.view ?? liveContext);
+  for (const item of $('contexts').children) {
+    const live = Boolean(pinned) && item.dataset.mode === liveContext;
+    item.classList.toggle('live', live);
+    setHidden(item.querySelector('.visually-hidden'), !live);
+    const tip = live ? 'You are here in the game. Select to follow the game again.' : '';
+    if (item.firstElementChild.title !== tip) item.firstElementChild.title = tip;
+  }
+}
+for (const item of $('contexts').children) {
+  const button = item.firstElementChild;
+  button.prepend(icon(item.dataset.icon));
+  // The live marker's outline, in words.
+  const here = element('span', button, ' (you are here)');
+  here.className = 'visually-hidden';
+  here.hidden = true;
+  button.addEventListener('click', () => {
+    if (liveContext === 'Menu') return;
+    const mode = item.dataset.mode;
+    pinned = mode === liveContext ? null : { view: mode, from: liveContext };
+    showContext();
+  });
+}
+
+let shownContext;
+function setContext(context) {
+  if (context === shownContext) return;
+  shownContext = context;
+  document.body.dataset.context = context;
+  // The banner sits in the title row of the middle panel that shows.
+  const middle = document.querySelector(`.centre[data-for~="${context}"] .window`);
+  if (middle && $('banner').parentElement !== middle) middle.querySelector('h2').after($('banner'));
+  for (const panel of document.querySelectorAll('[data-for]')) {
+    panel.hidden = !panel.dataset.for.split(' ').includes(context);
+  }
+  for (const item of $('contexts').children) {
+    if (item.dataset.mode === context) item.firstElementChild.setAttribute('aria-current', 'true');
+    else item.firstElementChild.removeAttribute('aria-current');
+  }
+}
+
+// What the deck says while it waits, by the game state.
+const WAITING = {
+  menu: 'In the main menu. The deck starts when you load into the game.',
+  loading: 'The game is loading. The deck starts when it finishes.',
+  in_game: 'In the game, waiting for player data.',
+};
+const WAITING_FOR_GAME = 'Connected. Waiting for the game to send its state.';
+
+// Frames come 20 times a second. What must see every frame runs as each arrives: the call-outs,
+// warnings and red alert with their sounds, the incident log and what it notes (deaths, the lead-up,
+// ships), and the watchers. The page is drawn at the next screen refresh, from the newest frame
+// only. A hidden (minimised) window gets no refreshes, so it does not draw; it draws once shown.
+let frameToDraw = null; // [frame, waiting], or null when drawn
+let drawRequest = 0;
+function draw(frame) {
+  settle(frame.context);
+  // While waiting, the ship, place, mission and stats are from before, so hide them.
+  const waiting = liveContext === 'Menu';
+  watchTheGround(frame, waiting);
+  watchTheFight(frame, waiting);
+  sampleLeadUp(frame, waiting);
+  noteShip(frame, waiting);
+  noteEvents(frame);
+  for (const watch of watchers) watch(frame);
+  frameToDraw = [frame, waiting];
+  drawRequest ||= requestAnimationFrame(drawNewest);
+}
+function drawNewest() {
+  drawRequest = 0;
+  if (!frameToDraw) return;
+  const [frame, waiting] = frameToDraw;
+  frameToDraw = null;
+  deckWaiting = waiting;
+  showContext();
+  setText($('title'), (!waiting && (frame.ship?.name || frame.pilot?.name)) || 'Pedestrian Flight Deck');
+  const maker = (!waiting && frame.ship?.manufacturer) || '';
+  if ($('title').title !== maker) $('title').title = maker;
+  const place = [frame.location, frame.pilot?.jurisdiction].filter(Boolean).join(' · ');
+  setText($('location'), waiting ? '' : place);
+  const crime = waiting ? 0 : frame.pilot?.crime_stat ?? 0;
+  setHidden($('crimestat'), crime === 0);
+  setText($('crimestat'), `CrimeStat ${crime}`);
+  setData($('crimestat'), 'level', crime >= 3 ? 'danger' : 'warning');
+  showBalance(frame.balance);
+  setHidden($('armistice'), waiting || !frame.armistice_zone);
+  setHidden($('mock-tag'), frame.source === 'LIVE');
+  setText($('mock-tag'), frame.source === 'REPLAY' ? 'Replaying' : 'Mock data');
+  setText($('waiting'), WAITING[frame.game_state] ?? WAITING_FOR_GAME);
+  for (const update of updaters) update(frame);
+  drawBanner(frame, waiting);
+}
+// A frame still waiting to be drawn is dropped when the connection changes: it is from before.
+function dropFrameToDraw() {
+  cancelAnimationFrame(drawRequest);
+  drawRequest = 0;
+  frameToDraw = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !frameToDraw) return;
+  cancelAnimationFrame(drawRequest);
+  drawNewest();
+});
+
+// ---- Sound for the call-outs, warnings and red alert: off until the player turns it on. ----
+// Tones are made here with Web Audio; no sound files. Spoken words use a voice installed on this
+// PC only (localService), never an online voice, which would send the words away to be spoken.
+
+const SOUND_KEY = 'ground-sound';
+const SOUND_MODES = { off: 'Off', tones: 'Tones', voice: 'Voice' };
+const savedSound = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SOUND_KEY));
+    const volume = Number.isFinite(saved?.volume) ? Math.min(100, Math.max(0, saved.volume)) : 70;
+    const klaxon = typeof saved?.klaxon === 'boolean' ? saved.klaxon : true;
+    return { mode: Object.hasOwn(SOUND_MODES, saved?.mode) ? saved.mode : 'off', volume, klaxon };
+  } catch {
+    return { mode: 'off', volume: 70, klaxon: true };
+  }
+};
+let sound = savedSound();
+let audio = null;
+const audioContext = () => {
+  audio ??= new AudioContext();
+  if (audio.state === 'suspended') audio.resume();
+  return audio;
+};
+// The page may start sound only after a click, so any click wakes it.
+document.addEventListener('pointerdown', () => { if (sound.mode !== 'off') audioContext(); });
+
+function beep(frequency, at, length, type = 'sine', to = frequency) {
+  const gain = sound.volume / 100 * 0.4;
+  if (gain <= 0) return;
+  const context = audioContext();
+  const start = context.currentTime + at;
+  const oscillator = context.createOscillator();
+  const envelope = context.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(frequency, start);
+  if (to !== frequency) oscillator.frequency.linearRampToValueAtTime(to, start + length);
+  envelope.gain.setValueAtTime(0, start);
+  envelope.gain.linearRampToValueAtTime(gain, start + 0.01);
+  envelope.gain.exponentialRampToValueAtTime(0.001, start + length);
+  oscillator.connect(envelope).connect(context.destination);
+  oscillator.start(start);
+  oscillator.stop(start + length + 0.05);
+}
+// Higher as the ground comes closer; "Contact" falls.
+const CHIME_HZ = { 100: 660, 50: 740, 40: 784, 30: 880, 20: 988, 10: 1109 };
+const chime = (call) => {
+  if (call === 'Contact') { beep(587, 0, 0.18); beep(440, 0.2, 0.35); } else beep(CHIME_HZ[call] ?? 880, 0, 0.18);
+};
+// Red alert: a short klaxon of two rising whoops. A missile: fast high pips.
+const KLAXON_S = 1.3;
+const klaxon = () => { beep(420, 0, 0.55, 'sawtooth', 880); beep(420, 0.65, 0.55, 'sawtooth', 880); };
+const MISSILE_S = 0.9;
+const pips = () => { for (let i = 0; i < 6; i += 1) beep(1320, i * 0.14, 0.08, 'square'); };
+const ALARM_S = 0.34;
+const alarm = () => { beep(740, 0, 0.15, 'triangle'); beep(554, 0.17, 0.15, 'triangle'); };
+
+const localVoice = () => speechSynthesis.getVoices().find((v) => v.localService && /^en\b/i.test(v.lang)) ?? null;
+let speaking = null; // { utterance, warning }
+function say(text, warning, after = false) {
+  const voice = localVoice();
+  if (!voice) return false;
+  if (!warning && speaking?.warning && speechSynthesis.speaking) return true; // A height never cuts off a warning.
+  if (!after) speechSynthesis.cancel(); // after: wait for what is being said.
+  const utterance = new SpeechSynthesisUtterance(text);
+  Object.assign(utterance, { voice, lang: voice.lang, rate: 1.15, volume: sound.volume / 100 });
+  const current = { utterance, warning };
+  utterance.onend = utterance.onerror = () => { if (speaking === current) speaking = null; };
+  speaking = current;
+  speechSynthesis.speak(utterance);
+  return true;
+}
+function silence() {
+  speaking = null;
+  speechSynthesis.cancel();
+}
+
+function playCallout(call, mode = sound.mode) {
+  if (mode === 'voice' && say(call, false)) return;
+  if (mode !== 'off') chime(call);
+}
+function playWarning(words, mode = sound.mode) {
+  if (mode === 'off') return;
+  alarm();
+  if (mode === 'voice') setTimeout(() => say(words, true), ALARM_S * 1000);
+}
+function playRedAlert(mode = sound.mode, test = false) {
+  if (mode === 'off' || (!sound.klaxon && !test)) return;
+  klaxon();
+  if (mode === 'voice') setTimeout(() => say('Red alert', true), KLAXON_S * 1000);
+}
+function sayDamage(before, now, mode = sound.mode) {
+  if (mode === 'voice' && sound.klaxon) say(['Taking fire', ...damageWords(before, now)].join('. '), true, true);
+}
+function playMissile(mode = sound.mode, test = false) {
+  if (mode === 'off' || (!sound.klaxon && !test)) return;
+  pips();
+  if (mode === 'voice') setTimeout(() => say('Missile. Missile.', true), MISSILE_S * 1000);
+}
+// A warning sounds when it comes on and again while it lasts, one at a time.
+const WARNINGS = [['sink', 'Sink rate', 3000], ['gear', 'Gear up', 4000]];
+const WARNING_GAP_MS = 1500;
+const warnedAt = { sink: -Infinity, gear: -Infinity };
+let lastWarning = -Infinity;
+function soundWarnings(state, now) {
+  for (const [key, words, repeat] of WARNINGS) {
+    if (!state[key]) { warnedAt[key] = -Infinity; continue; }
+    if (now - warnedAt[key] < repeat || now - lastWarning < WARNING_GAP_MS) continue;
+    warnedAt[key] = lastWarning = now;
+    playWarning(words);
+    return;
+  }
+}
+
+function drawSound() {
+  $('klaxon').checked = sound.klaxon;
+  for (const input of document.querySelectorAll('input[name="sound-mode"]')) input.checked = input.value === sound.mode;
+  $('sound-volume').value = String(sound.volume);
+  const voice = localVoice();
+  setText($('sound-voice'), voice
+    ? `Spoken by ${voice.name}, a voice installed on this PC.`
+    : 'No English voice is installed on this PC, so spoken call-outs play as tones.');
+}
+function setSound(changes) {
+  sound = { ...sound, ...changes };
+  store(SOUND_KEY, JSON.stringify(sound));
+  if (sound.mode !== 'voice') silence();
+  drawSound();
+}
+// The Settings window: General, Alerts, Sound and Art tabs. Its header button is an icon only, to
+// leave room for the connection status.
+$('settings').append(icon('mode'));
+function showSettingsTab(name) {
+  for (const tab of $('settings-tabs').children) {
+    const chosen = tab.id === `tab-${name}`;
+    tab.setAttribute('aria-selected', String(chosen));
+    tab.tabIndex = chosen ? 0 : -1;
+    $(tab.getAttribute('aria-controls')).hidden = !chosen;
+  }
+}
+for (const tab of $('settings-tabs').children) {
+  tab.addEventListener('click', () => showSettingsTab(tab.id.slice(4)));
+}
+$('settings-tabs').addEventListener('keydown', (e) => {
+  const tabs = [...$('settings-tabs').children];
+  const at = tabs.indexOf(document.activeElement);
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (at < 0 || !(step || e.key === 'Home' || e.key === 'End')) return;
+  e.preventDefault(); // Home and End would scroll the pane.
+  const next = step ? tabs[(at + step + tabs.length) % tabs.length] : e.key === 'Home' ? tabs[0] : tabs.at(-1);
+  next.focus();
+  next.click();
+});
+const SETTING_BOXES = {
+  'auto-connect': 'autoConnect', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',
+  'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
+};
+for (const [id, key] of Object.entries(SETTING_BOXES)) {
+  $(id).addEventListener('change', () => {
+    setSetting(key, $(id).checked);
+    if (key === 'fleetyards') drawContracts();
+    if (['themeFollowsShip', 'themeKeepsShip', 'tintOwnBackgrounds'].includes(key)) applyColours();
+    if (key === 'themeFollowsShip') $('theme-keep').disabled = !settings.themeFollowsShip;
+  });
+}
+// Radio groups in Settings, by input name. Each applies as soon as it is picked.
+const SETTING_RADIOS = { 'speed-unit': 'speedUnit', theme: 'theme', alerts: 'alertColours' };
+for (const [name, key] of Object.entries(SETTING_RADIOS)) {
+  for (const input of document.querySelectorAll(`input[name="${name}"]`)) {
+    input.addEventListener('change', () => {
+      setSetting(key, input.value);
+      if (key === 'speedUnit') drawSpeed();
+      else applyColours();
+    });
+  }
+}
+// Reset settings: the General, Alerts and Sound tabs only, never contracts, incidents, recordings or art.
+// The first click asks for a second within 4 s, so one stray click changes nothing.
+let resetTimer;
+$('settings-reset').addEventListener('click', () => {
+  const button = $('settings-reset');
+  if (!button.dataset.armed) {
+    button.dataset.armed = 'yes';
+    setText(button, 'Click again to reset General, Alerts and Sound');
+    resetTimer = setTimeout(disarmReset, 4000);
+    return;
+  }
+  disarmReset();
+  localStorage.removeItem(SETTINGS_KEY);
+  localStorage.removeItem(SOUND_KEY);
+  settings = { ...SETTING_DEFAULTS };
+  sound = savedSound();
+  silence();
+  drawSettings();
+  drawContracts();
+});
+// Settings > Art: the player's own art files, loaded at start and again on Reload art.
+let artResults = [];
+let artBusy = false;
+// Turn all applies to every picture file, in use or not: a turn is only a saved setting for the
+// file, and one that is fixed or comes into use later then points the same way as the rest.
+const turnable = (art) => art.picture;
+const ART_BUTTONS = ['art-reload', 'art-turn-all', 'art-reset-turns'];
+function drawArtStatus(results) {
+  artResults = results;
+  if (artBusy) return;
+  $('art-reload').disabled = false;
+  $('art-turn-all').disabled = !results.some(turnable);
+  $('art-reset-turns').disabled = !Object.values(pictureSides()).some((side) => Number.isInteger(side.turn) || Number.isInteger(side.view));
+  const list = $('art-status');
+  list.replaceChildren(...(results.length ? results : [null]).map((art) => {
+    const item = document.createElement('li');
+    if (!art) {
+      item.textContent = "None yet: the deck's own art is shown.";
+      return item;
+    }
+    item.dataset.used = art.waiting ? 'waiting' : art.used ? 'yes' : 'no';
+    const name = document.createElement('b');
+    name.textContent = art.file;
+    const note = document.createElement('small');
+    // A picture in use says its turn in its note already; the others say it here.
+    const side = art.picture && !art.used ? pictureSide(art.file, art.model).turn : 0;
+    const text = `${art.note.replace(/\.$/, '')}${side ? `, turned ${side * 90}°` : ''}${/\.$/.test(art.note) ? '.' : ''}`;
+    note.textContent = text.charAt(0).toUpperCase() + text.slice(1);
+    item.append(name, note);
+    if (art.picture && art.used) {
+      // Pictures can come in pointing the wrong way, a model seen from the wrong side, and an
+      // image's background guessed wrong: these put it right, and are remembered for the file.
+      const row = document.createElement('span');
+      row.className = 'model-side';
+      const buttons = [['turn', 'Turn', 'Turn it a quarter to the right']];
+      if (art.model) buttons.unshift(['view', 'Other side', 'Show it from the next side']);
+      if (art.removable) buttons.push(art.kept ? ['keep', 'Remove background', 'Take out its plain background'] : ['keep', 'Keep background', 'Show it with its background']);
+      for (const [what, label, tip] of buttons) {
+        const button = element('button', row, label);
+        button.type = 'button';
+        button.title = tip;
+        button.setAttribute('aria-label', `${label}: ${art.file}`);
+        button.addEventListener('click', () => {
+          changePictureSide(art.file, art.model, what);
+          reloadArt();
+        });
+      }
+      item.append(row);
+    }
+    return item;
+  }));
+}
+// While art loads, the list says so and its buttons wait, so a click never looks lost.
+let artLoading = Promise.resolve();
+function reloadArt() {
+  artBusy = true;
+  for (const id of ART_BUTTONS) $(id).disabled = true;
+  const waiting = document.createElement('li');
+  waiting.textContent = 'Loading art…';
+  $('art-status').replaceChildren(waiting);
+  artLoading = artLoading.then(loadUserArt).then((results) => results, (error) => {
+    console.warn('art not loaded:', error);
+    return [{ file: 'art folder', used: false, note: String(error) }];
+  }).then((results) => {
+    artBusy = false;
+    drawArtStatus(results);
+  });
+  return artLoading;
+}
+// A ship picture loads when the player gets in a matching ship: show its new state.
+onArtChange = () => drawArtStatus(artResults);
+reloadArt();
+$('art-reload').addEventListener('click', reloadArt);
+// Turn all: a quarter to the right for every picture in use, on top of each one's own turn, for when
+// a player's pictures all point the same wrong way.
+$('art-turn-all').addEventListener('click', () => {
+  for (const art of artResults) if (turnable(art)) changePictureSide(art.file, art.model, 'turn');
+  reloadArt();
+});
+$('art-reset-turns').addEventListener('click', () => {
+  resetPictureTurns();
+  reloadArt();
+});
+// The file name for the ship the player is in, so they know what to call its picture.
+{
+  let shown;
+  updaters.push((f) => {
+    const [cls, name] = [f.ship?.class_name ?? null, f.ship?.name ?? null];
+    if (`${cls}|${name}` === shown) return;
+    shown = `${cls}|${name}`;
+    const names = [...new Set([cls, name].filter(Boolean))].map((n) => `ships/${n}`);
+    const start = (cls ?? name)?.split(/[_ ]/).slice(0, 2).join(cls ? '_' : ' ');
+    setText($('art-ship'), names.length
+      ? `This ship's picture: ${names.join(' or ')}, with .png, .jpg, .svg, .webp, .glb, .gltf, .obj or .stl. Capitals, spaces, - and _ don't matter.${start && start !== (cls ?? name) ? ` A shorter start, such as ships/${start}, covers every ship whose name starts that way.` : ''}`
+      : 'In a ship or vehicle, this shows the file name for its own picture.');
+  });
+}
+$('art-open').addEventListener('click', async () => {
+  try {
+    await invoke('open_art_folder');
+  } catch (error) {
+    drawArtStatus([{ file: 'art folder', used: false, note: String(error) }]);
+  }
+});
+function disarmReset() {
+  clearTimeout(resetTimer);
+  delete $('settings-reset').dataset.armed;
+  setText($('settings-reset'), 'Reset settings');
+}
+function drawSettings() {
+  for (const [id, key] of Object.entries(SETTING_BOXES)) $(id).checked = settings[key];
+  $('theme-keep').disabled = !settings.themeFollowsShip;
+  for (const [name, key] of Object.entries(SETTING_RADIOS)) {
+    for (const input of document.querySelectorAll(`input[name="${name}"]`)) input.checked = input.value === settings[key];
+  }
+  applyColours();
+  drawSpeed();
+  drawSound();
+}
+$('settings-dialog').addEventListener('close', disarmReset);
+$('settings').addEventListener('click', () => {
+  drawSettings();
+  showSettingsTab('general');
+  $('settings-dialog').showModal();
+});
+$('klaxon').addEventListener('change', () => setSound({ klaxon: $('klaxon').checked }));
+for (const input of document.querySelectorAll('input[name="sound-mode"]')) {
+  input.addEventListener('change', () => setSound({ mode: input.value }));
+}
+$('sound-volume').addEventListener('input', () => setSound({ volume: Number($('sound-volume').value) }));
+$('sound-test').addEventListener('click', () => {
+  const mode = sound.mode === 'off' ? 'tones' : sound.mode; // Off still lets the player hear them.
+  playCallout('50', mode);
+  setTimeout(() => playWarning('Gear up', mode), 1200);
+});
+$('sound-test-combat').addEventListener('click', () => {
+  const mode = sound.mode === 'off' ? 'tones' : sound.mode;
+  playRedAlert(mode, true);
+  setTimeout(() => {
+    if (mode === 'voice') say('Taking fire. Aft shield 87 percent', true, true);
+    setTimeout(() => playMissile(mode, true), mode === 'voice' ? 3000 : 0);
+  }, (mode === 'voice' ? DAMAGE_REPORT_MS / 1000 : KLAXON_S + 0.3) * 1000);
+});
+speechSynthesis.addEventListener('voiceschanged', drawSound);
+drawSound();
+
+// ---- Connection ----
+
+let connected = false;
+let editing = false; // The player asked for the connection form while connected.
+
+function showPanels() {
+  $('connect').hidden = connected && !editing;
+  $('deck').hidden = $('mission').hidden = $('stats').hidden = $('actions').hidden = !connected || editing;
+  // The button also carries the connection status, so it stays in view, unclickable, while not connected.
+  $('change').disabled = !connected;
+  setText($('change-label'), !connected ? '' : editing ? 'Back to deck' : 'Change connection');
+}
+
+// A failed connection arrives as "Disconnected: <error>" and the client keeps retrying. The header
+// shows the short word only, so the buttons beside it never move; the error waits in a toast of its
+// own, fixed at the bottom of the window, until the deck connects or the player stops.
+const LINK_ERROR = /^Disconnected: (.+)$/s;
+function showLinkProblem(status) {
+  const problem = $('link-problem');
+  const error = LINK_ERROR.exec(status)?.[1];
+  if (error) {
+    setText(problem, "Can't reach the game. Is it running, with Game Telemetry on? The deck keeps trying.");
+    problem.title = error;
+    problem.hidden = false;
+  } else if (status !== 'Connecting') {
+    problem.hidden = true; // Connecting comes between retries: keep the last error in place.
+  }
+}
+function setStatus(status) {
+  showLinkProblem(status);
+  status = LINK_ERROR.test(status) ? 'Disconnected' : status;
+  setText($('status'), status);
+  const now = status === 'Connected';
+  if (now === connected) return;
+  connected = now;
+  editing = false;
+  liveContext = 'Menu'; // Never show old values as current.
+  dropFrameToDraw();
+  deckWaiting = true;
+  candidate = pinned = null;
+  showContext();
+  $('banner').hidden = $('crimestat').hidden = true;
+  lifeSeen = event = null;
+  jump = newJump();
+  watchGround = groundWatch();
+  ground = { call: null, gear: false, sink: false };
+  watchCombat = combatWatch();
+  combat = { red: false, underFire: false, missile: false };
+  latest = beforeFire = lastHealth = null;
+  hitWasLit = false;
+  clearTimeout(reportTimer);
+  setData(document.body, 'combat', '');
+  silence();
+  $('stats').classList.add('empty');
+  $('mission').classList.add('empty');
+  setText($('title'), 'Pedestrian Flight Deck');
+  setText($('waiting'), WAITING_FOR_GAME);
+  setText($('location'), '');
+  showBalance(null);
+  $('armistice').hidden = $('mock-tag').hidden = true;
+  if (connected) loadActions();
+  else if ($('picker').open) $('picker').close();
+  showPanels();
+}
+
+const listening = Promise.all([
+  listen('telemetry-status', ({ payload }) => setStatus(payload)),
+  listen('recording-ended', ({ payload }) => {
+    setRecording(false);
+    showResult(payload);
+  }),
+  listen('game-notice', ({ payload }) => onNotice(payload)),
+  listen('telemetry-frame', ({ payload }) => {
+    // After a page reload, frames arrive without a new status. Once connected, nothing to do.
+    if (!connected) setStatus('Connected');
+    draw(payload);
+  }),
+]);
+
+/**
+ * The balance, and beside it how much it has changed since the first balance of this connection.
+ * The tooltip adds an hourly rate once ten minutes have passed; it is rewritten when the balance
+ * changes or every 30 s, not every frame.
+ */
+let sessionStart = null;
+let earnedTipAt = 0;
+function showBalance(balance) {
+  setText($('balance'), balance == null ? '' : `${whole(balance)} aUEC`);
+  const now = Date.now();
+  if (balance != null && sessionStart === null) sessionStart = { balance, at: now };
+  const change = balance == null || sessionStart === null ? 0 : balance - sessionStart.balance;
+  const text = change ? `${change > 0 ? '+' : '−'}${whole(Math.abs(change))}` : '';
+  const changed = $('earned').textContent !== text;
+  setText($('earned'), text);
+  setData($('earned'), 'level', change > 0 ? 'good' : '');
+  if (!changed && now - earnedTipAt < 30_000) return;
+  earnedTipAt = now;
+  const hours = sessionStart ? (now - sessionStart.at) / 3_600_000 : 0;
+  const rate = hours >= 1 / 6 ? `, about ${whole(Math.round(change / hours / 100) * 100)} an hour` : '';
+  const tip = change ? `${text} aUEC since connecting${rate}` : '';
+  if ($('earned').title !== tip) $('earned').title = tip;
+}
+
+async function connect(req) {
+  $('problem').textContent = '';
+  sessionStart = null;
+  try {
+    await listening;
+    useSavedContracts(!req.use_mock);
+    useSavedIncidents(!req.use_mock);
+    await invoke('connect_telemetry', { req }); // The outcome arrives as status events.
+    useSavedRefinery(!req.use_mock);
+    setRecording(false); // A new session ends the recording.
+    editing = false;
+    showPanels();
+  } catch (error) {
+    $('problem').textContent = String(error);
+  }
+}
+
+// Offers the passphrase the game saved on this computer. It connects by itself only at startup,
+// and only if the player turned on "Connect when the deck starts"; otherwise the player presses
+// Connect, and can always paste a passphrase or use mock data.
+async function findGamePassphrase(atStartup = false) {
+  let channel = null;
+  try {
+    channel = await invoke('find_game_passphrase'); // Only the channel name, never the passphrase.
+  } catch (error) {
+    console.warn('Could not look for the game passphrase:', error);
+  }
+  $('from-game').disabled = !channel;
+  $('from-game').checked = Boolean(channel);
+  setText($('from-game-text'), channel
+    ? `Use the passphrase saved by the game (${channel})`
+    : 'No passphrase saved by the game was found. Paste it below.');
+  usePassphraseBox();
+  if (atStartup && channel && settings.autoConnect && !connected) {
+    connect({ use_mock: false, passphrase_from_game: true });
+  }
+}
+
+function usePassphraseBox() {
+  $('passphrase').disabled = $('from-game').checked;
+}
+
+$('from-game').addEventListener('change', usePassphraseBox);
+$('connect').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const entered = $('passphrase').value;
+  $('passphrase').value = ''; // Only the Rust backend keeps the passphrase.
+  connect($('from-game').checked
+    ? { use_mock: false, passphrase_from_game: true }
+    : { use_mock: false, passphrase: entered });
+});
+findGamePassphrase(true);
+$('mock').addEventListener('click', () => connect({ use_mock: true }));
+$('change').addEventListener('click', () => {
+  editing = !editing;
+  showPanels();
+  if (editing) {
+    loadRecordings();
+    findGamePassphrase(); // The player may have regenerated it in the game.
+  }
+});
+
+// ---- Recording, in every build. Mock data and replay are for debug builds only. ----
+
+let recordingTimer = null;
+
+function setRecording(on) {
+  clearInterval(recordingTimer);
+  recordingTimer = null;
+  setText($('record'), on ? 'Stop recording' : 'Record session');
+  setText($('record-time'), '');
+  if (!on) return;
+  const started = Date.now();
+  const tick = () => setText($('record-time'), duration((Date.now() - started) / 1000));
+  tick();
+  recordingTimer = setInterval(tick, 1000);
+}
+
+async function loadRecordings() {
+  let dev = false;
+  let recordings = [];
+  try {
+    dev = await invoke('is_dev_build');
+    if (dev) recordings = await invoke('list_recordings');
+  } catch (error) {
+    console.warn('Could not list the recordings:', error);
+  }
+  $('mock').hidden = !dev;
+  $('replay-row').hidden = !dev || recordings.length === 0;
+  $('recordings').replaceChildren();
+  for (const { id, bytes } of recordings) {
+    const when = new Date(id * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    element('option', $('recordings'), `${when}, ${one(bytes / 1e6)} MB`).value = id;
+  }
+}
+
+$('replay').addEventListener('click', () => {
+  connect({ use_mock: true, recording: Number($('recordings').value) });
+});
+$('record').addEventListener('click', async () => {
+  try {
+    if (recordingTimer === null) {
+      await invoke('start_recording');
+      setRecording(true);
+      showResult('Recording to this computer, including your balance and location.');
+    } else {
+      setRecording(false);
+      showResult(await invoke('stop_recording'));
+    }
+  } catch (error) {
+    setRecording(false);
+    showResult(String(error), 'danger');
+  }
+});
+
+// The Recordings window: each recorded session with a summary of it, to delete or to find in its
+// folder. Sharing a recording is up to the player.
+const CONTEXT_NAMES = {
+  flight: 'Flying', on_foot: 'On foot', eva: 'EVA', mining: 'Mining', salvage: 'Salvage',
+  gunner: 'Gunner', menu: 'Menu or loading',
+};
+/**
+ * The session's time split as one thin bar, a colour per part of the game, always in the same
+ * order so sessions compare at a glance, with a legend in that order. The exact times are in the
+ * "Time" line above it; hovering a part gives its time and share.
+ */
+const ACTIVITY_ORDER = ['flight', 'on_foot', 'eva', 'mining', 'salvage', 'gunner', 'menu'];
+function activityBar(row, times) {
+  // A summary row like the others, with no label, so the bar lines up under the times.
+  row.className = 'activity';
+  element('dt', row);
+  const cell = element('dd', row);
+  const parts = ACTIVITY_ORDER.filter((key) => (times[key] ?? 0) >= 1);
+  const total = parts.reduce((sum, key) => sum + times[key], 0);
+  const bar = element('p', cell);
+  bar.setAttribute('role', 'img');
+  const legend = element('ul', cell);
+  const said = [];
+  for (const key of parts) {
+    const share = Math.round((100 * times[key]) / total);
+    const text = `${CONTEXT_NAMES[key]} ${duration(times[key])}, ${share}%`;
+    said.push(text);
+    const part = element('i', bar);
+    part.dataset.part = key;
+    part.style.flexGrow = times[key];
+    part.title = text;
+    element('li', legend, CONTEXT_NAMES[key]).dataset.part = key;
+  }
+  bar.setAttribute('aria-label', `Time: ${said.join('; ')}`);
+}
+
+const sessionDate = (id) => new Date(id * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+let chosenSession = null;
+let deleteArmed = null; // [id, timer]: Delete needs a second click.
+function disarmDelete() {
+  clearTimeout(deleteArmed?.[1]);
+  deleteArmed = null;
+  setText($('delete-session'), 'Delete');
+  setData($('delete-session'), 'level', '');
+}
+async function drawSessions() {
+  let sessions = [];
+  try {
+    sessions = await invoke('list_recordings');
+  } catch (error) {
+    setText($('sessions-problem'), String(error));
+  }
+  const list = $('session-list');
+  list.replaceChildren();
+  if (sessions.length === 0) element('li', list, 'No recordings yet. Use Record session while connected.');
+  for (const { id, bytes } of sessions) {
+    const pick = element('button', element('li', list));
+    pick.type = 'button';
+    pick.dataset.id = id;
+    element('span', pick, sessionDate(id));
+    element('small', pick, `${one(bytes / 1e6)} MB`);
+    pick.addEventListener('click', () => chooseSession(id));
+  }
+  if (!sessions.some((s) => s.id === chosenSession)) chosenSession = null;
+  if (sessions.length) chooseSession(chosenSession ?? sessions[0].id);
+  else showSummary(null);
+}
+async function chooseSession(id) {
+  chosenSession = id;
+  disarmDelete();
+  setText($('sessions-problem'), '');
+  for (const pick of $('session-list').querySelectorAll('button')) {
+    pick.setAttribute('aria-pressed', String(Number(pick.dataset.id) === id));
+  }
+  $('delete-session').disabled = false;
+  $('session-summary').replaceChildren();
+  element('p', $('session-summary'), 'Reading the recording…');
+  try {
+    const summary = await invoke('recording_summary', { id });
+    if (chosenSession === id) showSummary(summary, id);
+  } catch (error) {
+    if (chosenSession !== id) return;
+    $('session-summary').replaceChildren();
+    element('p', $('session-summary'), String(error));
+  }
+}
+function showSummary(summary, id) {
+  const box = $('session-summary');
+  box.replaceChildren();
+  $('delete-session').disabled = !summary;
+  if (!summary) return;
+  element('h3', box, `${sessionDate(id)}, ${duration(summary.length_s)} long`);
+  const facts = element('dl', box);
+  const fact = (label, value) => {
+    if (value == null || value === '') return;
+    const row = element('div', facts);
+    element('dt', row, label);
+    element('dd', row, value);
+  };
+  const time = Object.entries(summary.time_s).filter(([, s]) => s >= 1).sort((a, b) => b[1] - a[1]);
+  fact('Time', time.map(([key, s]) => `${CONTEXT_NAMES[key] ?? key} ${duration(s)}`).join(', '));
+  if (time.length > 1) activityBar(element('div', facts), summary.time_s);
+  fact('Ships', summary.ships.join(', '));
+  const places = summary.places;
+  fact('Places', places.length > 8 ? `${places.slice(0, 8).join(', ')} and ${places.length - 8} more` : places.join(', '));
+  if (summary.jumps.length) {
+    const fuel = summary.jumps.reduce((sum, j) => sum + (j.quantum_fuel_used ?? 0), 0);
+    fact('Quantum jumps', `${summary.jumps.length}${fuel ? `, ${fuel}% of a tank of quantum fuel` : ''}`);
+  }
+  if (summary.balance_start != null && summary.balance_end != null) {
+    const change = summary.balance_end - summary.balance_start;
+    const sign = change > 0 ? '+' : change < 0 ? '−' : '±';
+    fact('Balance', `${whole(summary.balance_start)} → ${whole(summary.balance_end)} aUEC (${sign}${whole(Math.abs(change))})`);
+  }
+  fact('Lowest hull', or(summary.lowest_hull, percent));
+  const harm = [[summary.downed, 'downed'], [summary.deaths, 'died'], [summary.respawns, 'respawned']]
+    .filter(([n]) => n).map(([n, what]) => `${what} ${n === 1 ? 'once' : `${n} times`}`);
+  fact('Downed and deaths', harm.length ? harm.join(', ') : 'None');
+  if (summary.crime_stat_max) fact('Highest CrimeStat', String(summary.crime_stat_max));
+  fact('Contracts', summary.contracts.map((c) => `${c.title} (${c.completed} of ${c.total})`).join(', '));
+  if (summary.refinery_jobs.length) fact('Refinery jobs done', summary.refinery_jobs.join(', '));
+  if (summary.hangar_requests) fact('Hangar requests', String(summary.hangar_requests));
+  if (summary.crimes_against_you) fact('Crimes against you', String(summary.crimes_against_you));
+  const ships = [[summary.ships_lost, 'yours lost'], [summary.ships_destroyed, 'destroyed by you']]
+    .filter(([n]) => n).map(([n, word]) => `${n} ${word}`);
+  if (ships.length) fact('Ships', ships.join(', '));
+  element('h3', box, 'Timeline');
+  const timeline = element('ol', box);
+  timeline.className = 'timeline';
+  if (summary.timeline.length === 0) element('li', timeline, 'Nothing to note.');
+  for (const { at_s: at, text } of summary.timeline) {
+    const row = element('li', timeline);
+    element('time', row, duration(at));
+    element('span', row, text);
+  }
+  if (summary.timeline_cut) element('p', box, 'The timeline is cut short here.');
+}
+$('open-sessions').addEventListener('click', async () => {
+  setText($('sessions-problem'), '');
+  $('sessions').showModal();
+  await drawSessions();
+});
+$('sessions').addEventListener('close', disarmDelete);
+$('open-folder').addEventListener('click', async () => {
+  try {
+    await invoke('open_recordings_folder');
+  } catch (error) {
+    setText($('sessions-problem'), String(error));
+  }
+});
+$('delete-session').addEventListener('click', async () => {
+  const id = chosenSession;
+  if (id === null) return;
+  if (deleteArmed?.[0] !== id) {
+    disarmDelete();
+    deleteArmed = [id, setTimeout(disarmDelete, 4000)];
+    setText($('delete-session'), 'Click again to delete');
+    setData($('delete-session'), 'level', 'danger');
+    return;
+  }
+  disarmDelete();
+  try {
+    await invoke('delete_recording', { id });
+    chosenSession = null;
+    await drawSessions();
+    loadRecordings(); // The replay list, in a debug build.
+  } catch (error) {
+    setText($('sessions-problem'), String(error));
+  }
+});
+
+// ---- Actions. Only a click may trigger one: the SDK licence forbids automation. ----
+
+// After a mouse or touch press, an action button gives up the keyboard focus, so a later Space or
+// Enter in this window cannot press it again; keyboard players keep it. Enter held down would
+// also repeat the press, so a repeated key never does.
+const ACTION_BUTTONS = '#buttons button, #mode-tabs button, [id$="-controls"] button';
+document.addEventListener('click', (e) => {
+  const button = e.target.closest?.(ACTION_BUTTONS);
+  if (button && e.detail > 0) button.blur();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.repeat && e.target.closest?.(ACTION_BUTTONS)) e.preventDefault();
+}, true);
+
+let offered = [];
+let pins = DEFAULT_PINS;
+try {
+  const saved = JSON.parse(localStorage.getItem(PINS_KEY));
+  if (Array.isArray(saved)) pins = saved;
+} catch { /* Keep the defaults. */ }
+
+// Clearer names for the documented actions.
+const ACTION_NAMES = {
+  v_toggle_landing_system: 'Landing gear', v_vtol_toggle: 'VTOL', v_lights: 'Lights',
+  v_toggle_all_doors: 'Doors', v_toggle_all_doorlocks: 'Door locks',
+  v_open_all_doors: 'Open doors', v_close_all_doors: 'Close doors',
+  v_lock_all_doors: 'Lock doors', v_unlock_all_doors: 'Unlock doors',
+  v_atc_request: 'ATC', v_atc_loading_area_request: 'ATC cargo',
+  v_toggle_docking_request: 'Docking request', v_flightready: 'Flight ready', v_lights_on: 'Lights on', v_lights_off: 'Lights off',
+  v_master_mode_set_scm: 'SCM mode', v_master_mode_set_stealth: 'Stealth mode',
+  v_power_toggle: 'All power', v_power_toggle_shields: 'Shield power',
+  v_power_toggle_weapons: 'Weapon power', v_power_toggle_thrusters: 'Engine power',
+  v_invoke_ping: 'Ping',
+  v_operator_mode_cycle_back: 'Previous mode', v_operator_mode_cycle_forward: 'Next mode',
+  v_set_quantum_mode: 'Quantum mode', v_set_guns_mode: 'Guns mode', v_set_flight_mode: 'Flight mode',
+  v_set_scan_mode: 'Scan mode', v_set_mining_mode: 'Mining mode', v_set_salvage_mode: 'Salvage mode',
+  v_set_refuel_mode: 'Refuel mode', v_scanning_trigger_scan: 'Scan',
+  v_dec_scan_focus_level: 'Focus −', v_inc_scan_focus_level: 'Focus +',
+  v_toggle_mining_laser_type: 'Switch laser', v_mining_use_consumable1: 'Consumable 1',
+  v_mining_use_consumable2: 'Consumable 2', v_mining_use_consumable3: 'Consumable 3',
+  v_salvage_toggle_gimbal_mode: 'Gimbal', v_salvage_reset_gimbal: 'Reset gimbal',
+  v_salvage_decrease_beam_spacing: 'Spacing −', v_salvage_increase_beam_spacing: 'Spacing +',
+  v_salvage_toggle_beam_spacing_axis: 'Spacing axis', v_salvage_focus_all_heads: 'All heads',
+  v_salvage_focus_left: 'Left head', v_salvage_focus_right: 'Right head',
+  v_salvage_focus_fracture: 'Fracture', v_salvage_focus_disintegrate: 'Disintegrate',
+  v_eject: 'Eject', v_self_destruct: 'Self destruct', v_emergency_exit: 'Emergency exit',
+  v_jettison_volatile_cargo: 'Jettison cargo',
+};
+// Actions that cannot be undone, and the power switches (shields or engines off in a fight would be
+// hard to undo in time), fire only after the button is held for CONFIRM_MS, or clicked twice
+// within CONFIRM_AGAIN_MS. A screen reader's browse mode sends a click only, so it cannot hold.
+// The landing gear and the doors stay one press.
+const CONFIRM_MS = 1500;
+const CONFIRM_AGAIN_MS = 3000;
+const HOLD_HINT = 'Hold, or click twice';
+const needsConfirm = (name) => /eject|self_destruct|emergency_exit|jettison/.test(name)
+  || /^v_power_toggle(_(shields|weapons|thrusters|engines))?$/.test(name);
+function confirmByHolding(button, action) {
+  const hint = element('small', button, HOLD_HINT);
+  const name = readable(action.action_name);
+  let timer = null; // The hold under way.
+  let fired = false; // A hold fired: the click or key release that ends it is not a press too.
+  let armed = null; // After a first click: the timer that disarms it.
+  let keyAt = -Infinity; // When a key press was last counted as a click.
+  let ownBlur = false; // The blur after a mouse click (see ACTION_BUTTONS) keeps it armed.
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = null;
+    delete button.dataset.armed;
+    setText(hint, HOLD_HINT);
+  };
+  const fire = () => {
+    disarm();
+    trigger(action);
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    timer = null;
+    button.classList.remove('arming');
+  };
+  const start = () => {
+    if (timer) return;
+    fired = false;
+    button.classList.add('arming');
+    timer = setTimeout(() => {
+      stop();
+      fired = true;
+      fire();
+    }, CONFIRM_MS);
+  };
+  // A click, or a short key press: the first arms the button, a second within CONFIRM_AGAIN_MS fires.
+  // A second click sooner than REPEAT_GUARD_MS is a double click or a touch screen's bounce, as
+  // trigger() has it, and not a second thought: it is ignored and the button stays armed.
+  let armedAt = -Infinity;
+  const press = () => {
+    if (armed) {
+      if (performance.now() - armedAt >= REPEAT_GUARD_MS) fire();
+      return;
+    }
+    armedAt = performance.now();
+    armed = setTimeout(disarm, CONFIRM_AGAIN_MS);
+    button.dataset.armed = '';
+    setText(hint, 'Click again to confirm');
+    showResult(`${name}: click again to confirm, or hold the button`, 'warning');
+  };
+  button.addEventListener('pointerdown', (e) => { if (e.button === 0) start(); });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(type, stop);
+  button.addEventListener('blur', () => {
+    stop();
+    if (!ownBlur) disarm();
+  });
+  const isPress = (e) => e.key === ' ' || e.key === 'Enter';
+  // Key auto-repeat never counts: the document's keydown handler above blocks it as well.
+  button.addEventListener('keydown', (e) => {
+    if (!isPress(e)) return;
+    e.preventDefault(); // No click from the key: its release is counted below.
+    if (!e.repeat) start();
+  });
+  button.addEventListener('keyup', (e) => {
+    if (!isPress(e) || (!timer && !fired)) return;
+    const held = fired;
+    stop();
+    fired = false;
+    if (held) return;
+    keyAt = performance.now();
+    press();
+  });
+  button.addEventListener('click', () => {
+    if (fired) {
+      fired = false;
+      return;
+    }
+    if (performance.now() - keyAt < 100) return; // The key release already counted.
+    press();
+    // The document's handler blurs the button after a mouse click, in this same event.
+    ownBlur = true;
+    setTimeout(() => { ownBlur = false; });
+  });
+}
+// Shown in the scan, mining and salvage views, if the game offers them. Jettisoning cargo and using a
+// permanent modifier are left out, because a wrong click cannot be undone.
+const MODE_CONTROLS = {
+  'scan-controls': ['v_scanning_trigger_scan', 'v_dec_scan_focus_level', 'v_inc_scan_focus_level', 'v_invoke_ping'],
+  'mining-controls': ['v_toggle_mining_laser_type', 'v_mining_use_consumable1',
+    'v_mining_use_consumable2', 'v_mining_use_consumable3'],
+  'salvage-controls': ['v_salvage_focus_all_heads', 'v_salvage_focus_left', 'v_salvage_focus_right',
+    'v_salvage_focus_fracture', 'v_salvage_focus_disintegrate', 'v_salvage_decrease_beam_spacing',
+    'v_salvage_increase_beam_spacing', 'v_salvage_toggle_beam_spacing_axis',
+    'v_salvage_toggle_gimbal_mode', 'v_salvage_reset_gimbal'],
+};
+// The first match gives the icon.
+const ACTION_ICONS = [
+  [/landing/, 'gear'], [/doorlock|lock_door|lock_all_doors/, 'lock'], [/door/, 'door'], [/atc_|docking/, 'tower'],
+  [/flightready/, 'power'], [/light/, 'light'], [/shield/, 'shield'], [/missile/, 'missile'], [/weapon|gun|gimbal/, 'weapon'],
+  [/ping|radar|scan/, 'ping'], [/quantum|qt_|qdrive/, 'quantum'], [/mining/, 'mining'], [/salvage/, 'salvage'],
+  [/thruster|engine|vtol/, 'engine'], [/cool/, 'cooler'], [/power/, 'power'],
+  [/boost|afterburner/, 'boost'], [/master_mode|operator_mode/, 'mode'], [/ifcs|flight/, 'ship'],
+];
+// A control tower, for the ATC and docking requests, added to art.js's ICONS.
+ICONS.tower ??= '<path d="M9 21.5 10 10h4l1 11.5M7.5 21.5h9M7 6.5h10l-1.5 3.5h-7zM12 6.5V3.5M9.5 3.5h5"/>';
+const actionIcon = (name) => icon(ACTION_ICONS.find(([pattern]) => pattern.test(name))?.[1] ?? 'action');
+
+const readable = (name) => {
+  if (ACTION_NAMES[name]) return ACTION_NAMES[name];
+  const words = name.replace(/^[a-z]_/, '').replaceAll('_', ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+async function loadActions() {
+  try {
+    offered = await invoke('list_actions');
+    showResult('');
+  } catch (error) {
+    offered = [];
+    showResult(String(error), 'danger');
+  }
+  drawControls();
+  drawButtons();
+}
+
+function showResult(text, level = '') {
+  setText($('result'), text);
+  setData($('result'), 'level', level);
+}
+
+// The same action again this soon is a double click or a touch screen's bounce, not a second
+// press: one would undo a toggle such as the landing gear.
+const REPEAT_GUARD_MS = 400;
+const lastSent = new Map(); // Action name -> when it was last sent.
+async function trigger(action, holdMs) {
+  const now = performance.now();
+  if (now - (lastSent.get(action.action_name) ?? -Infinity) < REPEAT_GUARD_MS) return;
+  lastSent.set(action.action_name, now);
+  const args = { action_name: action.action_name };
+  if (holdMs) args.hold_ms = holdMs;
+  try {
+    await invoke('trigger_action', args);
+    showResult(`${readable(action.action_name)}: sent`);
+  } catch (error) {
+    showResult(`${readable(action.action_name)}: ${error}`, 'danger');
+  }
+}
+
+function drawControls() {
+  for (const [tab, name] of modeTabs) tab.disabled = !offered.some((a) => a.action_name === name);
+  for (const [id, names] of Object.entries(MODE_CONTROLS)) {
+    $(id).replaceChildren();
+    for (const name of names) {
+      const action = offered.find((a) => a.action_name === name);
+      if (!action) continue;
+      const press = element('button', $(id), readable(name));
+      press.type = 'button';
+      press.title = name;
+      press.addEventListener('click', () => trigger(action));
+      if (!action.holdable) continue;
+      const hold = element('button', $(id), `${readable(name)}, hold 1 s`);
+      hold.type = 'button';
+      hold.title = name;
+      hold.addEventListener('click', () => trigger(action, HOLD_MS));
+    }
+    if (!$(id).hasChildNodes()) element('p', $(id), 'The game offers no actions for this mode.');
+  }
+}
+
+function drawButtons() {
+  const pinned = pins.map((name) => offered.find((a) => a.action_name === name)).filter(Boolean);
+  $('buttons').replaceChildren();
+  $('choose').hidden = offered.length === 0;
+  for (const action of pinned) {
+    const group = element('div', $('buttons'));
+    group.className = action.holdable ? 'action holdable' : 'action';
+    const press = element('button', group);
+    press.append(actionIcon(action.action_name), readable(action.action_name));
+    press.title = action.action_name;
+    press.type = 'button';
+    if (needsConfirm(action.action_name)) {
+      group.className = 'action';
+      press.classList.add('confirm');
+      confirmByHolding(press, action);
+      continue;
+    }
+    press.addEventListener('click', () => trigger(action));
+    if (action.holdable) {
+      const hold = element('button', group);
+      hold.append('Hold', document.createElement('br'), '1 s');
+      hold.type = 'button';
+      hold.setAttribute('aria-label', `Hold ${readable(action.action_name)} for 1 second`);
+      hold.addEventListener('click', () => trigger(action, HOLD_MS));
+    }
+  }
+  if (offered.length === 0) {
+    element('p', $('buttons'), 'No actions available. Turn on Game Telemetry Actions in the game options, then reconnect.');
+  } else if (pinned.length === 0) {
+    element('p', $('buttons'), 'Choose the actions you want as buttons here.');
+  }
+}
+
+// A tick box or move button keeps the keyboard focus through the redraw. A move button that the
+// move disabled (its action reached the top or the end) hands it to the other one of its row.
+function drawChoices() {
+  const choices = $('choices');
+  keepFocus(choices, buildChoices, (had) => {
+    const [, step, name] = had.split(' ');
+    const other = [...choices.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === `move ${-step} ${name}`);
+    return other ?? choices.querySelector('[data-focus]') ?? $('filter');
+  });
+}
+function buildChoices() {
+  const wanted = $('filter').value.trim().toLowerCase();
+  const groups = new Map();
+  for (const action of offered) {
+    const text = `${readable(action.action_name)} ${action.action_name} ${action.category}`.toLowerCase();
+    if (!text.includes(wanted)) continue;
+    if (!groups.has(action.category)) groups.set(action.category, []);
+    groups.get(action.category).push(action);
+  }
+  $('choices').replaceChildren();
+  // Two views: "Choose buttons" (the filter and every action, with tick boxes) and "Put in order"
+  // (only the chosen buttons, with move buttons).
+  for (const [id, view] of [['view-choose', 'choose'], ['view-order', 'order']]) {
+    $(id).setAttribute('aria-selected', String(pickerView === view));
+    $(id).tabIndex = pickerView === view ? 0 : -1;
+    if (pickerView === view) $('choices').setAttribute('aria-labelledby', id);
+  }
+  $('filter-row').hidden = pickerView === 'order';
+  if (pickerView === 'order') {
+    drawPinOrder();
+    if (pins.length === 0) element('p', $('choices'), 'No buttons chosen yet. Choose some first.');
+    return;
+  }
+  if (groups.size === 0) element('p', $('choices'), 'No actions match the filter.');
+  for (const [category, actions] of groups) {
+    element('h3', $('choices'), readable(category) || 'Other');
+    for (const { action_name: name } of actions) {
+      const label = element('label', $('choices'));
+      const box = element('input', label);
+      box.type = 'checkbox';
+      box.dataset.focus = `pin 0 ${name}`;
+      box.checked = pins.includes(name);
+      label.append(actionIcon(name), readable(name));
+      label.title = name;
+      box.addEventListener('change', () => {
+        savePins(box.checked ? [...pins, name] : pins.filter((pin) => pin !== name));
+      });
+    }
+  }
+}
+
+function savePins(next) {
+  pins = next;
+  store(PINS_KEY, JSON.stringify(pins));
+  drawButtons();
+  drawChoices();
+}
+/**
+ * "Your buttons": the chosen actions in the order the button row shows them, each with buttons to
+ * move it earlier or later. Only the saved list changes, as ticking a box does. An action this
+ * ship does not offer stays in the list, dimmed, for the ships that do.
+ */
+function drawPinOrder() {
+  if (pins.length === 0) return;
+  const list = element('ol', $('choices'));
+  list.className = 'pin-order';
+  pins.forEach((name, at) => {
+    const row = element('li', list);
+    if (!offered.some((a) => a.action_name === name)) {
+      row.classList.add('absent');
+      row.title = `${name}: not offered by this ship or seat`;
+    }
+    row.append(actionIcon(name), readable(name));
+    for (const [step, text, arrow] of [[-1, 'earlier', '↑'], [1, 'later', '↓']]) {
+      const move = element('button', row, arrow);
+      move.type = 'button';
+      move.dataset.focus = `move ${step} ${name}`;
+      move.setAttribute('aria-label', `Move ${readable(name)} ${text}`);
+      move.disabled = !pins[at + step];
+      move.addEventListener('click', () => {
+        const next = [...pins];
+        [next[at], next[at + step]] = [next[at + step], next[at]];
+        savePins(next);
+      });
+    }
+  });
+}
+// Back to the default buttons; the saved choice is removed, so later changes to the defaults apply.
+$('pins-default').addEventListener('click', () => {
+  localStorage.removeItem(PINS_KEY);
+  pins = [...DEFAULT_PINS];
+  drawButtons();
+  drawChoices();
+});
+
+let pickerView = 'choose';
+for (const [id, view] of [['view-choose', 'choose'], ['view-order', 'order']]) {
+  $(id).addEventListener('click', () => { pickerView = view; drawChoices(); });
+}
+$('picker-views').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  pickerView = pickerView === 'choose' ? 'order' : 'choose';
+  drawChoices();
+  $(pickerView === 'choose' ? 'view-choose' : 'view-order').focus();
+});
+$('choose').addEventListener('click', () => {
+  $('filter').value = '';
+  pickerView = 'choose';
+  drawChoices();
+  $('picker').showModal();
+});
+$('filter').addEventListener('input', drawChoices);
+
+setContext('Menu');
+showPanels();
+loadRecordings();
