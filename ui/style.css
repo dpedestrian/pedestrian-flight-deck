@@ -237,8 +237,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover { background: var(--accent-hi); }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
+/* Caution is amber; serious (the game's major warning light, an empty decoy store) is the same
+   amber made bolder, as red is kept for a broken, failed or critical state. */
 [data-level="warning"] { color: var(--warning); }
+[data-level="serious"] { color: var(--warning); font-weight: 600; }
 [data-level="danger"], [data-level="critical"] { color: var(--danger); }
+[data-level="critical"] { font-weight: 600; }
 [data-level="good"] { color: var(--good); }
 /* Critical readings blink, unless the player asks for less motion. */
 [data-level="critical"] { animation: critical 1s step-end infinite; }
@@ -328,12 +332,6 @@ body[data-combat="red"]::after { opacity: 0.6; }
 body[data-combat="fire"]::after { opacity: 1; animation: red-pulse 0.9s ease-in-out infinite alternate; }
 @keyframes red-pulse { from { opacity: 1; } to { opacity: 0.6; } }
 @media (prefers-reduced-motion: reduce) { body[data-combat="fire"]::after { animation: none; } }
-#assist-values { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.25rem; }
-#assist-values :is(dt, dd) { white-space: nowrap; }
-/* In a narrow window a label is shortened before its value. */
-#assist-values dt { min-width: 0; overflow: hidden; }
-#assist-values dt span { overflow: hidden; text-overflow: ellipsis; }
-#assist-values dd { flex: none; }
 .window:not(:has(.hull)) #banner { max-width: 72%; } /* The player panel has no hull reading on the right. */
 #heading { float: right; margin-top: 1.4rem; font-size: 1.6rem; line-height: 1; color: var(--quiet); }
 #phase { margin-left: 0.4rem; color: var(--quiet); font-weight: normal; }
@@ -389,6 +387,7 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 #pilot-values .level-fill { position: relative; overflow: hidden; isolation: isolate; }
 #pilot-values .level-fill::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgb(var(--vital-rgb) / 0.16); transform-origin: bottom; transform: scaleY(var(--level-fill, 0)); }
 #pilot-values .level-fill:has(> dd[data-level="warning"])::before { background: rgb(var(--warning-rgb) / 0.24); }
+#pilot-values .level-fill:has(> dd[data-level="serious"])::before { background: rgb(var(--warning-rgb) / 0.4); }
 #pilot-values .level-fill:has(> dd:is([data-level="danger"], [data-level="critical"]))::before { background: rgb(var(--danger-rgb) / 0.28); }
 .callouts { grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 .callouts div { flex-direction: column; gap: 0; padding: 0.5rem; border-radius: 0.5rem; background: rgb(var(--deep) / 0.6); }
@@ -409,13 +408,13 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 .track b { background: rgb(var(--danger-rgb) / 0.6); transition: transform 450ms ease-in; }
 .track u { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; }
 .track u.warning { background: rgb(var(--warning-rgb) / 0.7); }
-.track u.danger { background: rgb(var(--danger-rgb) / 0.75); }
+.track u.serious { background: var(--warning); }
 @media (prefers-reduced-motion: reduce) { .track :is(i, b) { transition: none !important; } }
 #vital-bars .bar { font-size: 1.15rem; }
 #vital-bars output { font-size: 2.6rem; line-height: 1.1; }
 #vital-bars .icon { width: 1.8em; height: 1.8em; }
 #vital-bars .track { height: 0.9rem; border-radius: 0.45rem; }
-[data-level="warning"] .track i { background: var(--warning); }
+:is([data-level="warning"], [data-level="serious"]) .track i { background: var(--warning); }
 :is([data-level="danger"], [data-level="critical"]) .track i { background: var(--danger); }
 
 /* Ship and player pictures */
@@ -434,12 +433,12 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 .picture .glass { fill: url(#shade-glass); stroke: none; }
 .picture .detail { fill: none; stroke: currentColor; stroke-width: 1; opacity: 0.5; }
 .picture .craft { color: rgb(var(--craft-rgb)); filter: drop-shadow(0 0 3px currentColor); }
-.picture .craft[data-level="warning"] { color: var(--warning); }
+.picture .craft:is([data-level="warning"], [data-level="serious"]) { color: var(--warning); }
 .picture .craft:is([data-level="danger"], [data-level="critical"]) { color: var(--danger); }
 #shield-map .base, #shield-map .face { fill: none; vector-effect: none; stroke-width: 9; stroke-linecap: round; }
 #shield-map .base { stroke: rgb(var(--tint) / 0.22); }
 #shield-map .face { stroke: rgb(var(--shield-rgb)); }
-#shield-map [data-level="warning"] .face { stroke: var(--warning); }
+#shield-map :is([data-level="warning"], [data-level="serious"]) .face { stroke: var(--warning); }
 #shield-map :is([data-level="danger"], [data-level="critical"]) .face { stroke: var(--danger); }
 #shield-map .face.hit { animation: shield-hit 0.5s ease-out; }
 @keyframes shield-hit { from { stroke: rgb(var(--glow)); filter: drop-shadow(0 0 3px rgb(var(--glow))) drop-shadow(0 0 8px rgb(var(--shield-rgb) / 0.8)); } }
@@ -448,7 +447,7 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 #shield-map .caption { fill: var(--quiet); font-size: 12px; }
 
 /* The legs move for as long as the game reports that the gear is moving. */
-.gear { position: absolute; left: 1rem; bottom: 4.9rem; display: flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.5rem; border-radius: 0.6rem; background: rgb(var(--deep) / 0.75); color: var(--quiet); }
+.gear { position: absolute; left: 1rem; bottom: 3.1rem; display: flex; align-items: center; gap: 0.4rem; padding: 0.2rem 0.5rem; border-radius: 0.6rem; background: rgb(var(--deep) / 0.75); color: var(--quiet); }
 .gear svg { width: 1.9rem; fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; }
 .gear span { font-size: 0.9rem; color: var(--quiet); }
 .gear .legs { transform: scaleY(0); transform-origin: 24px 11px; transition: transform 0.3s; }
@@ -468,11 +467,22 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 .jump div:last-child, .jump div:last-child dd { align-items: flex-end; text-align: right; }
 /* Fills as the jump goes. It sits in the gap below, so it takes no room and nothing moves. */
 #jump-values { position: relative; }
+/* Before a jump, with the assists below: the destination and arrival smaller, the drive readings on one line. */
+#quantum-panel[data-compact="on"] { gap: 0.4rem; }
+#quantum-panel[data-compact="on"] .jump div { flex-direction: row; align-items: baseline; gap: 0.6rem; }
+#quantum-panel[data-compact="on"] .jump dd { font-size: 1.35rem; }
+#quantum-panel[data-compact="on"] .jump dd[data-level="off"] { font-size: 1rem; line-height: 1.35; }
+#quantum-panel[data-compact="on"] #quantum-values { display: flex; flex-wrap: wrap; gap: 0.1rem 1.4rem; font-size: 0.9rem; }
+#quantum-panel[data-compact="on"] #quantum-values div { justify-content: flex-start; gap: 0.45rem; }
+#quantum-panel[data-compact="on"] #quantum-values dd { font-size: 0.95rem; }
 #jump-values[data-progress="on"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -0.35rem; height: 0.25rem; border-radius: 0.125rem; background: linear-gradient(var(--bar), var(--bar)) left / calc(var(--progress, 0) * 100%) 100% no-repeat, var(--track); }
 
 /* The panel that follows the operator mode. One height for all views keeps the ship still. */
 .mode-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-#mode-tabs { display: flex; gap: 0.25rem; }
+/* The mode buttons switch the game's mode, so they look like one switch with a name, not tabs. */
+.mode-switch { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.mode-switch > span { font-size: 0.8rem; color: var(--quiet); white-space: nowrap; text-transform: uppercase; letter-spacing: 0.06em; }
+#mode-tabs { display: flex; gap: 0.15rem; padding: 0.15rem; border: 1px solid var(--line); border-radius: 0.7rem; background: rgb(var(--deep) / 0.55); }
 /* Ready to jump: a slow glow, unlike the hard blink of a critical reading. Glow only, so nothing moves.
    The glow on the text stays still; a soft light behind it pulses, and only its opacity changes, so
    the browser animates it without repainting every frame, next to the game. */
@@ -484,37 +494,77 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 /* Jump alerts, between the title and the tabs: one line, no taller than the tabs, so nothing moves. */
 #qt-alert { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.05rem 0.55rem; font-size: 0.95rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; line-height: 1.5; }
 #qt-alert:not([data-level]), #qt-alert[data-level=""] { color: var(--ink); }
-#mode-tabs button { min-height: 1.9rem; padding: 0.1rem 0.8rem; font-size: 0.9rem; }
+#mode-tabs button { min-height: 1.55rem; padding: 0 0.7rem; font-size: 0.9rem; border-color: transparent; border-radius: 0.5rem; background: none; }
+#mode-tabs button:hover:not(:disabled) { background: rgb(var(--button) / 0.25); }
 #mode-tabs .cycle { padding: 0.1rem 0.6rem; }
 #mode-tabs button:disabled { cursor: default; opacity: 1; }
 #mode-tabs [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.view { min-height: 7.6rem; display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; }
-.view > p { font-size: 0.9rem; color: var(--quiet); }
-.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.4rem, 1fr)); gap: 0.4rem; }
-.controls button { min-height: 2.4rem; padding: 0.2rem; font-size: 0.9rem; line-height: 1.1; }
+/* One height for every mode of a ship, so the ship above does not move between them. It fits
+   salvage's two rows of buttons over the assists: two rows of those, or three if the ship sends more
+   than eight. Squarer windows (4:3) have three columns, so a row more. */
+.mode-body { min-height: 8rem; display: flex; flex-direction: column; justify-content: center; gap: 0.45rem; }
+.mode-body:has(#assist-values > :nth-child(9 of :not([hidden]))) { min-height: 9.5rem; }
+@media (max-aspect-ratio: 3/2) {
+  .mode-body { min-height: 9.55rem; }
+  .mode-body:has(#assist-values > :nth-child(10 of :not([hidden]))) { min-height: 11.2rem; }
+}
+/* With nothing to show (no assists, a mode with no readings of its own), only the switch is left. */
+.mode-body:not(:has(> :not([hidden]))) { display: none; }
+.view { display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; }
+/* Under the mode, the flight assists in four columns, or three where the panel is narrow (4:3 windows),
+   so no name is cut short. */
+#mode-panel { container-type: inline-size; }
+#assist-values { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (max-width: 29rem) { #assist-values { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+#assist-values { column-gap: 0.6rem; font-size: 0.92rem; }
+#assist-values li { padding-block: 0.1rem; gap: 0.4rem; }
+/* The mode's buttons: one slim row (scan, mining), or two for salvage's ten, in the same height. */
+.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.4rem, 1fr)); gap: 0.3rem; }
+#salvage-controls { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.controls button { min-height: 1.85rem; padding: 0.1rem 0.25rem; font-size: 0.9rem; line-height: 1.1; }
 .controls p { grid-column: 1 / -1; color: var(--quiet); }
 
 /* Systems */
 .column .panel:has(+ .panel.empty) { flex: 1 0 auto; }
 #systems { flex: 1; align-content: stretch; }
 .systems { display: grid; align-content: start; }
-.systems li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.6rem; padding: 0.22rem 0; border-top: 1px solid rgb(var(--tint) / 0.1); }
+.systems li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.6rem; padding: 0.16rem 0; border-top: 1px solid rgb(var(--tint) / 0.1); }
 .systems li:first-child { border-top: 0; }
 .systems li span { min-width: 0; overflow-wrap: anywhere; }
+/* A normal state is quiet, so a lit one stands out; the major light also gets an amber edge. */
+.systems li:is(:not([data-level]), [data-level=""]) > span:last-child { color: var(--quiet); }
+.systems li[data-level="serious"] { margin-inline: -0.4rem; padding-inline: 0.4rem; border-radius: 0.35rem; background: rgb(var(--warning-rgb) / 0.13); box-shadow: inset 0.2rem 0 var(--warning); }
 #weapon-list { flex: 1 1 0; overflow: auto; }
-/* The right column's lower panel: tabs for weapons or flight assists in its title row. */
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
-.panel-tabs { display: flex; gap: 0.25rem; }
-.panel-tabs button { min-height: 1.9rem; padding: 0.1rem 0.8rem; font-size: 0.95rem; color: var(--quiet); background: none; border-color: transparent; }
-.panel-tabs button:hover:not(:disabled) { color: var(--ink); background: rgb(var(--button) / 0.2); }
-.panel-tabs [aria-selected="true"] { color: var(--ink); background: rgb(var(--button) / 0.22); border-color: var(--line); }
-.panel-tabs button:disabled { opacity: 0.4; cursor: default; }
-#weapon-group { color: var(--quiet); }
-.pane:not([hidden]) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 0.5rem; }
-#pane-assists { overflow: hidden auto; }
-#assist-values { row-gap: 0.35rem; align-content: start; }
-#assist-values dt { font-size: 0.95rem; }
-#assist-values dd { font-size: 1.05rem; }
+/* Lights: settings that are on or off, as a lamp and a name. On is lit in the fill colour with the
+   name in full ink; off is an empty ring with the name quieter; changing is half lit; no reading is
+   a dashed ring. */
+.lights { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.15rem 1rem; align-content: start; }
+.lights:not(:has(li:not([hidden]))) { display: none; }
+.lights li { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding: 0.2rem 0; color: var(--quiet); }
+.lights li > span:not(.visually-hidden) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lamp { flex: none; width: 0.8rem; height: 0.8rem; border-radius: 50%; border: 0.12rem dashed var(--dim); }
+.lights [data-light="on"] { color: var(--ink); }
+.lights [data-light="on"] .lamp { border: 0.12rem solid var(--fill); background: var(--fill); box-shadow: 0 0 0.4rem rgb(var(--fill-rgb) / 0.55); }
+.lights [data-light="off"] .lamp { border: 0.12rem solid var(--dim); }
+.lights [data-light="changing"] .lamp { border: 0.12rem solid var(--fill); background: linear-gradient(90deg, var(--fill) 50%, transparent 50%); }
+/* The aiming lights wrap in a line or two, to leave the weapons room. */
+/* Under the ship: the master mode at the left, its switches at the right, so a mode that spools does
+   not move them. */
+.ship-row { display: flex; align-items: center; justify-content: space-between; gap: 0.3rem 0.8rem; min-height: 1.6rem; }
+#master-mode { padding: 0.05rem 0.55rem; border: 1px solid var(--dim); border-radius: 0.4rem; font-weight: 600; white-space: nowrap; }
+#ship-values { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 0.9rem; margin-left: auto; font-size: 0.92rem; }
+#ship-values li { padding: 0.05rem 0; gap: 0.4rem; }
+@media (max-aspect-ratio: 3/2) {
+  .ship-row { column-gap: 0.5rem; font-size: 0.9rem; }
+  #master-mode { padding-inline: 0.35rem; }
+  #ship-values { column-gap: 0.55rem; font-size: 0.85rem; }
+  #ship-values li { gap: 0.25rem; }
+  #ship-values .lamp { width: 0.7rem; height: 0.7rem; }
+}
+#aiming-values { display: flex; flex-wrap: wrap; gap: 0 1rem; padding-bottom: 0.2rem; border-bottom: 1px solid rgb(var(--tint) / 0.1); font-size: 0.85rem; }
+#aiming-values li { padding: 0.05rem 0; }
+#aiming-values .lamp { width: 0.7rem; height: 0.7rem; }
+#weapon-more { flex: none; font-size: 0.85rem; color: var(--quiet); text-align: center; }
 
 /* Actions */
 footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
@@ -524,6 +574,14 @@ footer.panel { padding-top: 0.5rem; }
 /* The buttons keep their size; notices shorten instead, so the row never runs past the window. */
 .bar-head > :is(button, h2, #record-time) { flex: none; white-space: nowrap; }
 #record-time { color: var(--danger); }
+.bar-head .icon-button { display: grid; place-items: center; min-width: 2.6rem; padding-inline: 0.5rem; }
+.icon-button .icon { width: 1.35rem; height: 1.35rem; }
+/* Record: a red dot, which glows and breathes while recording (steady with less motion). */
+.rec-dot { width: 0.95rem; height: 0.95rem; border-radius: 50%; background: rgb(var(--danger-rgb) / 0.75); }
+#record[data-recording="on"] { border-color: var(--danger); }
+#record[data-recording="on"] .rec-dot { background: var(--danger); box-shadow: 0 0 0.35rem 0.1rem var(--danger), 0 0 1rem 0.2rem rgb(var(--danger-rgb) / 0.5); animation: rec-glow 1.6s ease-in-out infinite alternate; }
+@keyframes rec-glow { to { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { #record[data-recording="on"] .rec-dot { animation: none; } }
 #result { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Notices from the game's log: in this row, which holds no readings, then they fade away. */
 #toasts { display: flex; gap: 0.5rem; min-width: 0; flex: 0 1 auto; margin: 0; padding: 0; list-style: none; }

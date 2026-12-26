@@ -105,7 +105,7 @@
         <div class="bars spread" id="vital-bars"></div>
       </section>
     </div>
-    <div class="column centre" data-for="OnFoot Eva Gunner">
+    <div class="column centre" data-for="OnFoot Eva">
       <section class="panel window grow">
         <h2>Player</h2>
         <svg id="figure" class="picture" viewBox="-110 -112 220 224" aria-hidden="true"></svg>
@@ -134,7 +134,8 @@
         <dl class="chips" id="pilot-values"></dl>
       </section>
     </div>
-    <div class="column centre" data-for="Flight Mining Salvage">
+    <!-- In a gunner seat the ship's shields and hull matter more than the player figure. -->
+    <div class="column centre" data-for="Flight Mining Salvage Gunner">
       <section class="panel window grow">
         <h2>Ship status</h2>
         <p class="hull" id="hull"><span>Hull</span> <output>—</output></p>
@@ -147,35 +148,30 @@
           </svg>
           <span>Gear</span> <output>—</output>
         </div>
-        <dl class="chips" id="ship-values"></dl>
+        <div class="ship-row">
+          <span id="master-mode" title="Master mode" hidden></span>
+          <ul class="lights" id="ship-values" aria-label="Ship switches"></ul>
+        </div>
       </section>
       <section class="panel" id="mode-panel" data-for="Flight Mining Salvage">
         <div class="mode-head">
           <h2 id="mode-title"></h2>
           <span id="qt-alert" role="status" hidden></span>
-          <div id="mode-tabs" role="group" aria-label="Operator mode"></div>
+          <div class="mode-switch">
+            <span aria-hidden="true">Game mode</span>
+            <div id="mode-tabs" role="group" aria-label="Switch the game's mode"></div>
+          </div>
         </div>
-        <div class="view" id="quantum-panel" data-view="quantum">
-          <dl class="jump" id="jump-values"></dl>
-          <dl class="pairs" id="quantum-values"></dl>
-        </div>
-        <div class="view" data-view="flight">
-          <p>Flight assists are shown in every mode, in the right column under Assists.</p>
-          <button type="button" id="show-assists">Show assists</button>
-        </div>
-        <div class="view" data-view="guns"><dl class="pairs" id="aiming-values"></dl></div>
-        <div class="view" data-view="missiles"><p>The game sends no missile count, type or lock.</p></div>
-        <div class="view" data-view="scan">
-          <div class="controls" id="scan-controls"></div>
-          <p>The game sends no scan angle, range or results.</p>
-        </div>
-        <div class="view" data-view="mining">
-          <div class="controls" id="mining-controls"></div>
-          <p>The game sends no laser, charge or cargo readings.</p>
-        </div>
-        <div class="view" data-view="salvage">
-          <div class="controls" id="salvage-controls"></div>
-          <p>The game sends no beam or cargo readings.</p>
+        <div class="mode-body">
+          <div class="view" id="quantum-panel" data-view="quantum">
+            <dl class="jump" id="jump-values"></dl>
+            <dl class="pairs" id="quantum-values"></dl>
+          </div>
+          <div class="view" data-view="scan"><div class="controls" id="scan-controls"></div></div>
+          <div class="view" data-view="mining"><div class="controls" id="mining-controls"></div></div>
+          <div class="view" data-view="salvage"><div class="controls" id="salvage-controls"></div></div>
+          <!-- The flight assists, in every mode; hidden during a jump, when they do nothing. -->
+          <ul class="lights" id="assist-values" aria-label="Flight assists"></ul>
         </div>
       </section>
     </div>
@@ -185,34 +181,25 @@
         <ul class="systems" id="systems"></ul>
       </section>
       <section class="panel grow shrink" id="weapon-panel">
-        <div class="panel-head">
-          <div class="panel-tabs" id="right-tabs" role="tablist" aria-label="Weapons or flight assists">
-            <button type="button" role="tab" id="tab-weapons" aria-controls="pane-weapons">Weapons</button>
-            <button type="button" role="tab" id="tab-assists" aria-controls="pane-assists">Assists</button>
-          </div>
-          <span id="weapon-group"></span>
-        </div>
-        <div class="pane" id="pane-weapons" role="tabpanel" aria-labelledby="tab-weapons">
-          <dl class="chips" id="weapon-values"></dl>
-          <ul class="systems" id="weapon-list"></ul>
-        </div>
-        <div class="pane" id="pane-assists" role="tabpanel" aria-labelledby="tab-assists" hidden>
-          <dl class="pairs" id="assist-values"></dl>
-        </div>
+        <h2>Weapons <span id="weapon-group"></span></h2>
+        <dl class="chips" id="weapon-values"></dl>
+        <ul class="lights" id="aiming-values" aria-label="Aiming"></ul>
+        <ul class="systems" id="weapon-list"></ul>
+        <p id="weapon-more" aria-hidden="true" hidden></p>
       </section>
     </div>
   </main>
 
   <footer id="actions" class="panel" hidden>
     <div class="bar-head">
-      <h2>Actions</h2>
+      <h2 class="visually-hidden">Actions</h2>
       <p id="result" role="status"></p>
       <ul id="toasts" aria-live="polite" aria-label="Notices"></ul>
       <button type="button" id="refinery" data-level="good" hidden>Refinery jobs done <span id="refinery-count"></span></button>
       <span id="record-time"></span>
-      <button type="button" id="record">Record session</button>
-      <button type="button" id="open-sessions">Recordings</button>
-      <button type="button" id="choose">Choose actions</button>
+      <button type="button" id="record" class="icon-button" aria-label="Record session" title="Record session"><i class="rec-dot"></i></button>
+      <button type="button" id="open-sessions" class="icon-button" aria-label="Recordings" title="Recordings"></button>
+      <button type="button" id="choose">Actions</button>
     </div>
     <div id="buttons"></div>
     <div id="group-popup" role="group" hidden></div>
@@ -243,6 +230,8 @@
     <section id="pane-general" role="tabpanel" aria-labelledby="tab-general">
       <label class="check"><input type="checkbox" id="auto-connect"> Connect when the deck starts</label>
       <p class="note">Uses the passphrase the game saved on this PC, as the Connect button does. If none is found, the deck waits for you to connect.</p>
+      <label class="check"><input type="checkbox" id="game-line"> Show the game and server line</label>
+      <p class="note">Frame rate, frame times, video memory, server rate, ping and shard, under the mission. Debug data.</p>
       <fieldset>
         <legend>Speed</legend>
         <label class="check"><input type="radio" name="speed-unit" value="ms"> m/s, as the ship HUD shows it</label>

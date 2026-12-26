@@ -47,14 +47,18 @@ const speed = (ms) => {
   return value >= 1e6 ? `${two(value / 1e6)}M` : whole(value);
 };
 
-// Returns the alert level of a value. Each limit is [warning, danger, critical]; critical blinks.
-const below = ([warning, danger, critical = -Infinity]) => (v) => (
-  v <= critical ? 'critical' : v <= danger ? 'danger' : v <= warning ? 'warning' : '');
-const above = ([warning, danger, critical = Infinity]) => (v) => (
-  v >= critical ? 'critical' : v >= danger ? 'danger' : v >= warning ? 'warning' : '');
-const fuelLevel = below([50, 20, 10]);
-const vitalLevel = below([50, 25, 10]);
-const bodyTemperatureLevel = (v) => below([35.5, 35, 34])(v) || above([38, 39])(v);
+// Returns the alert level of a value. Each limit is [warning, serious, critical]: amber, bold amber,
+// then red and blinking.
+const below = ([warning, serious, critical = -Infinity]) => (v) => (
+  v <= critical ? 'critical' : v <= serious ? 'serious' : v <= warning ? 'warning' : '');
+const above = ([warning, serious, critical = Infinity]) => (v) => (
+  v >= critical ? 'critical' : v >= serious ? 'serious' : v >= warning ? 'warning' : '');
+// Fuel, vitals, hull and shields: quiet down to 30%, so a half-empty tank is not a warning.
+const fuelLevel = below([30, 15, 10]);
+const vitalLevel = below([30, 15, 10]);
+// Body temperature: the SDK field catalog's limits (hypothermia below 35 °C, heat stroke at 40 °C).
+// Radiation: CIG's viewer is amber from 0.3 and red from 0.7; the catalog adds 1.5.
+const bodyTemperatureLevel = (v) => below([35.5, 35, 34])(v) || above([38, 39, 40])(v);
 const outsideLevel = (v) => (v <= -20 || v >= 40 ? 'warning' : '');
 const radiationLevel = above([0.3, 0.7, 1.5]);
 
@@ -94,7 +98,7 @@ let deckWaiting = true; // While waiting, the ship, place, mission and stats are
 /**
  * A labelled bar from 0 to 100. The number and colour change on the frame the value arrives.
  * The fill drops at once and leaves a fading trail for a big drop; it glides up for 150 ms.
- * `ticks` marks where the warning and danger colours start. `eta` adds a time estimate:
+ * `ticks` marks where the warning and serious levels start. `eta` adds a time estimate:
  * 'both' for time to empty and to full, 'fill' for time to full only.
  */
 function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}) {
@@ -112,7 +116,7 @@ function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}
   const fill = element('i', track);
   ticks.forEach((at, k) => {
     const tick = element('u', track);
-    tick.className = k ? 'danger' : 'warning';
+    tick.className = k ? 'serious' : 'warning';
     tick.style.left = `${at}%`;
   });
   const scale = (node, value, glide) => {
@@ -388,7 +392,8 @@ updaters.push((f) => {
 const stats = (f) => f.performance;
 const milliseconds = (v) => `${one(v)} ms`;
 const gigabytes = (mb) => one(mb / 1024);
-updaters.push((f) => $('stats').classList.toggle('empty', deckWaiting || !stats(f)));
+// The game and server line is debug data, so the player can hide it (Settings > General).
+updaters.push((f) => $('stats').classList.toggle('empty', deckWaiting || !stats(f) || !settings.gameLine));
 addHistogram(addValue('game-stats', null, 'FPS', (f) => or(stats(f)?.fps, whole)).closest('div'), (f) => stats(f)?.fps);
 addValue('game-stats', null, 'Main', (f) => or(stats(f)?.main_thread_ms, milliseconds));
 addValue('game-stats', null, 'Render', (f) => or(stats(f)?.render_thread_ms, milliseconds));
@@ -404,7 +409,7 @@ addValue('server-stats', null, 'Shard', (f) => stats(f)?.shard);
 
 // On foot and EVA
 
-const VITAL_TICKS = { ticks: [50, 25] };
+const VITAL_TICKS = { ticks: [30, 15] };
 addBar('vital-bars', 'heart', 'Health', (f) => f.health, vitalLevel, VITAL_TICKS);
 addBar('vital-bars', 'oxygen', 'Blood oxygen', (f) => f.oxygen, vitalLevel, VITAL_TICKS);
 addBar('vital-bars', 'food', 'Hunger', (f) => f.hunger, vitalLevel, VITAL_TICKS);
@@ -414,7 +419,7 @@ addValue('body-values', 'pulse', 'Heart rate', heartRate);
 addValue('body-values', 'thermometer', 'Body temperature',
   (f) => or(f.body_temperature, (v) => `${one(v)} °C`),
   leveled((f) => f.body_temperature, bodyTemperatureLevel));
-const INTOXICATION = [null, ['Mild', 'warning'], ['Intoxicated', 'danger'], ['Overdosed', 'critical']];
+const INTOXICATION = [null, ['Mild', 'warning'], ['Intoxicated', 'serious'], ['Overdosed', 'critical']];
 const intoxication = (f) => INTOXICATION[f.intoxication ?? 0] ?? null;
 const drug = addValue('body-values', 'pulse', 'Intoxication', (f) => intoxication(f)?.[0], (f) => intoxication(f)?.[1]);
 updaters.push((f) => drug.closest('div').classList.toggle('empty', !intoxication(f)));
@@ -518,7 +523,7 @@ const THEMES = ['blue', 'yellow', 'green', 'amber', 'teal', 'contrast', 'dark', 
 const ALERT_COLOURS = ['standard', 'redgreen', 'blueyellow'];
 const MAKER_THEMES = { ANVL: 'green', DRAK: 'amber', MISC: 'yellow', ARGO: 'yellow', AEGS: 'teal', RSI: 'blue', ORIG: 'blue', CRUS: 'blue' };
 const SETTING_DEFAULTS = {
-  autoConnect: false, redAlert: true, hitFlash: true, fleetyards: false, speedUnit: 'ms',
+  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, speedUnit: 'ms',
   theme: 'blue', alertColours: 'standard', themeFollowsShip: false, themeKeepsShip: false, tintOwnBackgrounds: false,
 };
 const SETTING_CHOICES = { speedUnit: Object.keys(SPEED_UNITS), theme: THEMES, alertColours: ALERT_COLOURS };
@@ -636,8 +641,8 @@ updaters.push((f) => {
 });
 
 // Quantum fuel drains in bursts while jumping, so only its refuelling gets a time.
-addBar('supply-bars', 'fuel', 'Hydrogen fuel', (f) => f.hydro_fuel, fuelLevel, { ticks: [50, 20], eta: 'both' });
-addBar('supply-bars', 'quantum', 'Quantum fuel', (f) => f.qt_fuel, fuelLevel, { ticks: [50, 20], eta: 'fill' });
+addBar('supply-bars', 'fuel', 'Hydrogen fuel', (f) => f.hydro_fuel, fuelLevel, { ticks: [30, 15], eta: 'both' });
+addBar('supply-bars', 'quantum', 'Quantum fuel', (f) => f.qt_fuel, fuelLevel, { ticks: [30, 15], eta: 'fill' });
 const boostName = addBar('supply-bars', 'boost', 'Boost', (f) => f.ship?.boost?.reserves, () => '');
 updaters.push((f) => {
   const boost = f.ship?.boost;
@@ -667,14 +672,6 @@ addVitalChip('drop', 'Water', (f) => f.thirst);
 addValue('pilot-values', 'pulse', 'Pulse', (f) => or(f.heart_rate, whole)).closest('div').title = 'Pulse';
 
 const hideWithout = (id, read) => updaters.push((f) => $(id).classList.toggle('empty', !read(f)));
-const modeName = addValue('ship-values', 'mode', 'Mode', (f) => f.ship?.master_mode);
-updaters.push((f) => setText(modeName, f.ship?.mode_spooling ? 'Spooling' : 'Mode'));
-addValue('ship-values', 'door', 'Doors', (f) => f.ship?.doors);
-addValue('ship-values', 'lock', 'Locks', (f) => or(f.ship?.doors_locked, (v) => (v ? 'Locked' : 'Unlocked')));
-addValue('ship-values', 'light', 'Lights', (f) => or(f.ship?.lights, (v) => (v ? 'On' : 'Off')));
-const vision = addValue('ship-values', 'light', 'Night vision', (f) => or(f.ship?.night_vision, (v) => (v ? 'On' : 'Off')));
-updaters.push((f) => vision.closest('div').classList.toggle('empty', f.ship?.night_vision == null));
-
 hideWithout('gear', (f) => f.ship?.gear);
 updaters.push((f) => {
   setText($('gear').querySelector('output'), f.ship?.gear ?? NO_DATA);
@@ -682,7 +679,7 @@ updaters.push((f) => {
 });
 
 const quantum = (f) => f.ship?.quantum;
-hideWithout('weapon-panel', (f) => f.weapons || f.ship?.assists);
+hideWithout('weapon-panel', (f) => f.weapons);
 hideWithout('systems-panel', (f) => f.ship?.power || f.ship?.conditions);
 // The game names the target only while it aligns or travels, and sends the arrival time only while
 // it travels. It calls the drive idle, our "Ready", while that spools and calibrates.
@@ -772,27 +769,62 @@ addValue('quantum-values', null, 'Spool', (f) => or(quantum(f)?.spool, percent))
 addValue('quantum-values', null, 'Calibration', (f) => or(quantum(f)?.calibration, percent));
 
 const onOff = (v) => (v ? 'On' : 'Off');
-for (const [key, label, words = onOff] of [
-  ['coupled', 'Coupling', (v) => (v ? 'Coupled' : 'Decoupled')], ['cruise', 'Cruise'],
+/**
+ * A setting that is on or off, as a light: filled when on, a ring when off, half filled while it
+ * changes (VTOL, a transformation), dashed while the game sends nothing. The words are said to
+ * screen readers and shown on hover, so the light is never colour or shape alone. `words` turns
+ * a true or false into them. A light with `hideEmpty` is left out while the game sends nothing.
+ * `name` is what the words are said of, if the label already says what a lit light means
+ * ("Doors open" is said as "Doors: closed").
+ */
+function addLight(parentId, label, read, { words = onOff, hideEmpty = false, name = label } = {}) {
+  const row = element('li', $(parentId));
+  element('i', row).className = 'lamp';
+  element('span', row, label).ariaHidden = 'true';
+  const said = element('span', row);
+  said.className = 'visually-hidden';
+  updaters.push((f) => {
+    const value = read(f);
+    if (hideEmpty) setHidden(row, value == null);
+    const text = value == null ? 'no reading' : typeof value === 'string' ? value : words(value);
+    setData(row, 'light', value == null ? '' : value === true || value === 'On' ? 'on'
+      : value === false || value === 'Off' ? 'off' : 'changing');
+    setText(said, `${name}: ${text}`);
+    if (row.title !== `${name}: ${text}`) row.title = `${name}: ${text}`;
+  });
+}
+for (const [key, label, words] of [
+  ['coupled', 'Coupled', (v) => (v ? 'Coupled' : 'Decoupled')], ['cruise', 'Cruise'],
   ['g_safe', 'G-safe'], ['speed_limiter', 'Speed limiter'],
   ['gravity_compensation', 'Gravity comp.'], ['proximity_assist', 'Proximity'],
   ['stability', 'Stability'], ['esp', 'ESP'],
-]) addValue('assist-values', null, label, (f) => or(f.ship?.assists?.[key], words));
+]) addLight('assist-values', label, (f) => f.ship?.assists?.[key], { words });
 const shipValue = (key) => (f) => f.ship?.assists?.[key] ?? f.ship?.[key];
-for (const [key, label, words = onOff] of [
+for (const [key, label] of [
   ['ifcs_core', 'IFCS core'], ['wind_compensation', 'Wind comp.'],
   ['command_behaviour', 'Control surfaces'], ['proximity_assist_landing', 'Landing assist'],
-  ['vtol', 'VTOL', (v) => v], ['transformation', 'Transform', (v) => v],
-]) {
-  const name = addValue('assist-values', null, label, (f) => or(shipValue(key)(f), words));
-  updaters.push((f) => name.closest('div').classList.toggle('empty', shipValue(key)(f) == null));
-}
-for (const [key, label, words = onOff] of [
-  ['gimbals_locked', 'Gimbals', (v) => (v ? 'Locked' : 'Free')], ['staggered_fire', 'Staggered fire'],
-  ['lag_pips', 'Pips', (v) => (v ? 'Lag' : 'Lead')],
-  ['single_pip', 'Pip for', (v) => (v ? 'Group' : 'Each weapon')], ['precision_lines', 'Precision lines'],
-]) addValue('aiming-values', null, label, (f) => or(f.weapons?.aiming?.[key], words));
-addValue('aiming-values', null, 'ESP', (f) => or(f.ship?.assists?.esp, onOff));
+  ['vtol', 'VTOL'], ['transformation', 'Transform'],
+]) addLight('assist-values', label, shipValue(key), { hideEmpty: true });
+// Under the ship: its master mode as a badge, and the switches as lights. None of them is a fault,
+// so none is amber.
+updaters.push((f) => {
+  const mode = f.ship?.master_mode;
+  setHidden($('master-mode'), !mode);
+  setText($('master-mode'), !mode ? '' : f.ship.mode_spooling ? `${mode} · spooling` : mode);
+});
+addLight('ship-values', 'Doors open', (f) => or(f.ship?.doors, (v) => v === 'Open'),
+  { words: (v) => (v ? 'open' : 'closed'), name: 'Doors' });
+addLight('ship-values', 'Locked', (f) => f.ship?.doors_locked,
+  { words: (v) => (v ? 'locked' : 'unlocked'), name: 'Door locks' });
+addLight('ship-values', 'Lights', (f) => f.ship?.lights);
+addLight('ship-values', 'Night vision', (f) => f.ship?.night_vision, { hideEmpty: true });
+// How the guns aim, with the weapons in every mode.
+for (const [key, label, words] of [
+  ['gimbals_locked', 'Gimbals locked', (v) => (v ? 'Locked' : 'Free')], ['staggered_fire', 'Staggered fire'],
+  ['lag_pips', 'Lag pips', (v) => (v ? 'Lag' : 'Lead')],
+  ['single_pip', 'Group pip', (v) => (v ? 'One for the group' : 'One for each weapon')],
+  ['precision_lines', 'Precision lines'],
+]) addLight('aiming-values', label, (f) => f.weapons?.aiming?.[key], { words, hideEmpty: true });
 
 // The panel under the ship follows the operator mode, like the game. NAV and SCM each have three
 // modes. Any other mode, such as mining, gets a tab while it is on, in either of them. The game does
@@ -801,7 +833,7 @@ const OPERATOR_MODES = {
   quantum: ['QT', 'Quantum travel', 'v_set_quantum_mode'],
   guns: ['GUN', 'Guns', 'v_set_guns_mode'],
   missiles: ['MSL', 'Missiles', null], // The game has no action for it, only the two that cycle.
-  flight: ['FLT', 'Flight assists', 'v_set_flight_mode'],
+  flight: ['FLT', 'Flight', 'v_set_flight_mode'],
   scan: ['SCAN', 'Scanning', 'v_set_scan_mode'],
   turret: ['TURRET', 'Turret', null],
   mining: ['MINE', 'Mining', 'v_set_mining_mode'],
@@ -834,7 +866,9 @@ const previousMode = addCycleButton('‹', 'Previous mode', 'v_operator_mode_cyc
 const modeTabs = Object.entries(OPERATOR_MODES).map(([mode, [label, title, action]]) => {
   const tab = element('button', $('mode-tabs'), label);
   tab.type = 'button';
-  tab.title = title;
+  // These switch the game's mode; the panel below follows the game.
+  tab.title = action ? `Switch the game to ${title.toLowerCase()} mode` : `${title} mode: switch to it with ‹ and ›`;
+  tab.setAttribute('aria-label', `${title} mode`);
   tab.disabled = true; // Until the game offers the action.
   if (action) tab.addEventListener('click', () => trigger({ action_name: action }));
   updaters.push((f) => {
@@ -855,6 +889,13 @@ updaters.push((f) => {
   setText($('mode-title'), OPERATOR_MODES[view][1]);
   for (const node of document.querySelectorAll('[data-view]')) node.hidden = node.dataset.view !== view;
 });
+// The flight assists, in every mode. During a jump they do nothing, so the jump readings get the
+// panel; before it, in the quantum mode, those readings shorten to make room for them.
+updaters.push((f) => {
+  const hidden = !f.ship?.assists || underWay(f);
+  setHidden($('assist-values'), hidden);
+  setData($('quantum-panel'), 'compact', shownView === 'quantum' && !hidden ? 'on' : '');
+});
 updaters.push(() => {
   const [text, level, at] = jump.alert ?? ['', '', -Infinity];
   const shown = shownView === 'quantum' && performance.now() - at <= ALERT_MS;
@@ -866,8 +907,9 @@ updaters.push(() => {
 
 // Each system joins its power switch and its warning light, if the game sends them.
 // The lights also come on without damage, for example while shields charge, so they are not called faults.
+// Both lights are amber: the major one stands out more, but red is for a broken or critical state.
 const CONDITIONS = {
-  ok: ['Normal', ''], off: ['Off', 'off'], minor: ['Caution', 'warning'], major: ['Warning', 'danger'],
+  ok: ['Normal', ''], off: ['Off', 'off'], minor: ['Caution', 'warning'], major: ['Warning', 'serious'],
 };
 const SYSTEMS = [
   ['power', 'Power plant', 'powerplants', 'power'],
@@ -918,9 +960,9 @@ for (const [iconName, label, powerKey, conditionKey] of SYSTEMS) {
 }
 updaters.push((f) => {
   const levels = SYSTEMS.map(([, , power, condition]) => systemState(f, power, condition)?.[1]);
-  const lit = levels.filter((level) => level === 'warning' || level === 'danger').length;
+  const lit = levels.filter((level) => level === 'warning' || level === 'serious').length;
   setText($('issues'), lit === 0 ? '' : lit === 1 ? '1 warning light' : `${lit} warning lights`);
-  setData($('issues'), 'level', levels.includes('danger') ? 'danger' : 'warning');
+  setData($('issues'), 'level', levels.includes('serious') ? 'serious' : 'warning');
 });
 
 for (const [key, label] of [['missile', 'Missile warning'], ['hit', 'Incoming hit'], ['proximity', 'Proximity']]) {
@@ -937,55 +979,34 @@ for (const [key, label] of [['missile', 'Missile warning'], ['hit', 'Incoming hi
   });
 }
 
-// The right column's lower panel shows the weapons or the flight assists, the player's choice, in
-// every mode. A ship that sends only one of them shows that one.
-const RIGHT_TAB_KEY = 'right-panel';
-let rightChoice = localStorage.getItem(RIGHT_TAB_KEY) === 'assists' ? 'assists' : 'weapons';
-let rightShown = null;
-let rightHas = { weapons: true, assists: true };
-function showRightTab() {
-  let tab = rightChoice;
-  if (!rightHas[tab] && rightHas[tab === 'weapons' ? 'assists' : 'weapons']) tab = tab === 'weapons' ? 'assists' : 'weapons';
-  for (const name of ['weapons', 'assists']) {
-    const button = $(`tab-${name}`);
-    button.setAttribute('aria-selected', String(name === tab));
-    button.tabIndex = name === tab ? 0 : -1;
-    button.disabled = !rightHas[name];
-    $(`pane-${name}`).hidden = name !== tab;
-  }
-  $('weapon-group').hidden = tab !== 'weapons';
-  rightShown = tab;
-}
-function chooseRightTab(tab, focus = false) {
-  rightChoice = tab;
-  store(RIGHT_TAB_KEY, tab);
-  showRightTab();
-  if (focus) $(`tab-${rightShown}`).focus();
-}
-for (const name of ['weapons', 'assists']) $(`tab-${name}`).addEventListener('click', () => chooseRightTab(name));
-$('right-tabs').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-  const other = rightShown === 'weapons' ? 'assists' : 'weapons';
-  if (rightHas[other]) chooseRightTab(other, true);
-});
-$('show-assists').addEventListener('click', () => chooseRightTab('assists', true));
-updaters.push((f) => {
-  const has = { weapons: Boolean(f.weapons), assists: Boolean(f.ship?.assists) };
-  if (has.weapons === rightHas.weapons && has.assists === rightHas.assists && rightShown) return;
-  rightHas = has;
-  showRightTab();
-});
+// The right column's lower panel: the weapons, which work in most modes. (Versions before 0.2.2 kept
+// a Weapons or Assists choice here.)
+localStorage.removeItem('right-panel');
 updaters.push((f) => setText($('weapon-group'), f.weapons?.group ?? ''));
 addValue('weapon-values', 'weapon', 'Ready', (f) => or(f.weapons?.list,
   (list) => `${list.filter((w) => w.ready).length} of ${list.length}`));
 addValue('weapon-values', 'boost', 'Decoys', (f) => or(f.weapons?.decoys, whole),
-  (f) => (f.weapons?.decoys === 0 ? 'danger' : ''));
+  (f) => (f.weapons?.decoys === 0 ? 'serious' : ''));
 addValue('weapon-values', 'air', 'Noise', (f) => or(f.weapons?.noise, whole),
-  (f) => (f.weapons?.noise === 0 ? 'danger' : ''));
+  (f) => (f.weapons?.noise === 0 ? 'serious' : ''));
 const turretVision = addValue('weapon-values', 'light', 'Night vision', (f) => or(f.turret_night_vision, onOff));
 updaters.push((f) => turretVision.closest('div').classList.toggle('empty', f.turret_night_vision == null));
-// The game can send an internal name, such as BEHR_LaserCannon_S5_100000000005.
-const weaponName = (name) => name.replace(/_\d{6,}$/, '').replaceAll('_', ' ');
+// The game can send an internal name, such as BEHR_LaserCannon_S5_100000000005: the maker's code,
+// the kind and the size. It is shown size first, "S5 Laser Cannon", with the maker on hover.
+const WEAPON_MAKERS = {
+  AMRS: 'Amon & Reese', APAR: 'Apocalypse Arms', BEHR: 'Behring', ESPR: 'Esperia',
+  GATS: 'Gallenson Tactical Systems', HRST: 'Hurston Dynamics', JOKR: 'Joker Engineering',
+  KLWE: 'Klaus & Werner', MXOX: 'MaxOx', PRAR: 'Preacher Armaments',
+}; // Any other maker shows as its code.
+function weaponName(name) {
+  const parts = name.replace(/_\d{6,}$/, '').split('_').filter(Boolean);
+  if (parts.length < 2 || name.includes(' ')) return { text: name.replaceAll('_', ' '), maker: '' };
+  const code = parts.length > 2 && /^[A-Z]{4}$/i.test(parts[0]) ? parts.shift().toUpperCase() : '';
+  const size = parts.findIndex((part) => /^S\d{1,2}$/i.test(part));
+  const sized = size < 0 ? '' : parts.splice(size, 1)[0].toUpperCase();
+  const words = parts.map((part) => part.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/^[a-z]/, (c) => c.toUpperCase()));
+  return { text: [sized, ...words].filter(Boolean).join(' '), maker: WEAPON_MAKERS[code] ?? code };
+}
 let shownWeapons;
 updaters.push((f) => {
   const list = f.weapons?.list ?? [];
@@ -996,11 +1017,25 @@ updaters.push((f) => {
   for (const weapon of list) {
     const row = element('li', $('weapon-list'));
     row.append(icon('weapon'));
-    element('span', row, weaponName(weapon.name));
+    const { text, maker } = weaponName(weapon.name);
+    element('span', row, text).title = [maker, weapon.name].filter(Boolean).join(' · ');
     element('span', row, weapon.ready ? 'Ready' : weapon.powered ? 'Not ready' : 'No power');
     row.dataset.level = weapon.ready ? '' : 'off';
   }
+  countHiddenWeapons();
 });
+// Each weapon keeps its own row, as each has its own state; past the panel the list scrolls, and
+// a line under it says how many are below.
+function countHiddenWeapons() {
+  const list = $('weapon-list');
+  if (list.clientHeight === 0) return; // Hidden: counted again when shown.
+  const bottom = list.getBoundingClientRect().bottom;
+  const below = [...list.children].filter((row) => { const r = row.getBoundingClientRect(); return (r.top + r.bottom) / 2 > bottom; }).length;
+  setText($('weapon-more'), below === 0 ? '' : `${below} more below ↓`);
+  setHidden($('weapon-more'), below === 0);
+}
+$('weapon-list').addEventListener('scroll', countHiddenWeapons, { passive: true });
+new ResizeObserver(countHiddenWeapons).observe($('weapon-list')); // Also when the tab shows it.
 
 // ---- Pictures ----
 
@@ -2551,7 +2586,7 @@ $('about-copy').addEventListener('click', async () => {
   setTimeout(() => { $('about-copied').textContent = ''; }, 4000);
 });
 const SETTING_BOXES = {
-  'auto-connect': 'autoConnect', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',
+  'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',
   'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
 };
 for (const [id, key] of Object.entries(SETTING_BOXES)) {
@@ -2908,10 +2943,16 @@ $('change').addEventListener('click', () => {
 
 let recordingTimer = null;
 
+// The bar's two recording buttons are a red dot, which glows while recording, and a film strip.
+ICONS.film ??= '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M7.5 5v14M16.5 5v14M3.5 9h4M3.5 15h4M16.5 9h4M16.5 15h4"/>';
+$('open-sessions').append(icon('film'));
 function setRecording(on) {
   clearInterval(recordingTimer);
   recordingTimer = null;
-  setText($('record'), on ? 'Stop recording' : 'Record session');
+  const name = on ? 'Stop recording' : 'Record session';
+  $('record').setAttribute('aria-label', name);
+  $('record').title = name;
+  setData($('record'), 'recording', on ? 'on' : '');
   setText($('record-time'), '');
   if (!on) return;
   const started = Date.now();
@@ -3011,7 +3052,7 @@ async function drawSessions() {
   }
   const list = $('session-list');
   list.replaceChildren();
-  if (sessions.length === 0) element('li', list, 'No recordings yet. Use Record session while connected.');
+  if (sessions.length === 0) element('li', list, 'No recordings yet. Use the red record button while connected.');
   for (const { id, bytes } of sessions) {
     const pick = element('button', element('li', list));
     pick.type = 'button';
@@ -3410,12 +3451,8 @@ function drawControls() {
       const press = element('button', $(id), readable(name));
       press.type = 'button';
       press.title = name;
+      // One press each. A held press (Ping and Scan can be held) stays on the Actions bar's button.
       press.addEventListener('click', () => trigger(action));
-      if (!action.holdable) continue;
-      const hold = element('button', $(id), `${readable(name)}, hold 1 s`);
-      hold.type = 'button';
-      hold.title = name;
-      hold.addEventListener('click', () => trigger(action, HOLD_MS));
     }
     if (!$(id).hasChildNodes()) element('p', $(id), 'The game offers no actions for this mode.');
   }

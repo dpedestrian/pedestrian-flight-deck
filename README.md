@@ -30,8 +30,8 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Hull health, each shield face on a picture of your ship, landing gear, doors, locks and lights.
 - Ship systems and their faults, hydrogen and quantum fuel, and boost.
 - Quantum travel: destination, arrival time, distance left, spool and calibration.
-- Weapons and weapon groups, aiming assists, decoys and noise.
-- Views for flight, mining, salvage and gunner seats.
+- Weapons (shown by size and kind, such as "S3 Laser Repeater"), weapon groups, aiming, decoys and noise, and the flight assists as on/off lights, in every ship mode.
+- Views for flight, mining, salvage and gunner seats. The game mode buttons (QT, GUN, FLT, SCAN and others) switch the mode in the game.
 
 **On foot and in EVA**
 - Health, blood oxygen, hunger, thirst, heart rate, body temperature and intoxication.
@@ -48,7 +48,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Contracts and their objectives, with a cargo plan for hauling contracts.
 - Hangar queue and hangar ready notices; finished refinery jobs.
 - Incident log: crimes against you, your ships destroyed or disabled, deaths, missile warnings and restricted areas. Copy or save an incident to attach to a bug report.
-- Session recording, with a summary of where you went and what happened.
+- Session recording (the red dot on the Actions bar), with a summary of where you went and what happened (the film strip).
 
 **Actions**
 - Buttons for actions the game offers, such as doors, lights, ATC and flight ready. Choose which buttons appear and in what order.
@@ -163,7 +163,7 @@ In `src-tauri`:
 - `cargo tauri dev` runs a debug build.
 - `cargo test` runs the tests. They use the SDK's mock game, so Star Citizen is not needed.
 
-Debug builds add two things to the connect form: "Use mock data", a fake game on a loopback port that plays scenes one after another (`src-tauri/src/mock.rs`), and "Replay" of a recorded session. Release builds have neither. "Record session" is in every build.
+Debug builds add two things to the connect form: "Use mock data", a fake game on a loopback port that plays scenes one after another (`src-tauri/src/mock.rs`), and "Replay" of a recorded session. Release builds have neither. Recording (the red dot) is in every build.
 
 The interface is plain HTML, CSS and JavaScript in `ui/`, with no build step: Tauri embeds it when the app is built, so rebuild after changing it. After changing colours in `ui/style.css`, run `node tools/check-themes.js ui/style.css` from the project folder; it checks contrast and colour-blind separation for every theme. `tools/third-party-licenses.js` regenerates `licenses/THIRD-PARTY.txt` after dependencies change (see the comment at its top).
 
