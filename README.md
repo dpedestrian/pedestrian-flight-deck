@@ -52,6 +52,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 
 **Actions**
 - Buttons for actions the game offers, such as doors, lights, ATC and flight ready. Choose which buttons appear and in what order.
+- Put actions you use less often, such as emotes, into groups. A group is one button on the bar that opens its buttons above the bar; press it again, or click anywhere else, to close it.
 - A button acts only when you click it. Nothing on the deck triggers a game action by itself.
 - Actions that are hard to undo (eject, self destruct, jettison, and the power buttons) need a 1.5-second hold, or two clicks within 3 seconds, so a stray tap does nothing.
 

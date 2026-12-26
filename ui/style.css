@@ -328,7 +328,7 @@ body[data-combat="red"]::after { opacity: 0.6; }
 body[data-combat="fire"]::after { opacity: 1; animation: red-pulse 0.9s ease-in-out infinite alternate; }
 @keyframes red-pulse { from { opacity: 1; } to { opacity: 0.6; } }
 @media (prefers-reduced-motion: reduce) { body[data-combat="fire"]::after { animation: none; } }
-#assist-values { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 1rem; }
+#assist-values { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.25rem; }
 #assist-values :is(dt, dd) { white-space: nowrap; }
 /* In a narrow window a label is shortened before its value. */
 #assist-values dt { min-width: 0; overflow: hidden; }
@@ -502,6 +502,19 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 .systems li:first-child { border-top: 0; }
 .systems li span { min-width: 0; overflow-wrap: anywhere; }
 #weapon-list { flex: 1 1 0; overflow: auto; }
+/* The right column's lower panel: tabs for weapons or flight assists in its title row. */
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.panel-tabs { display: flex; gap: 0.25rem; }
+.panel-tabs button { min-height: 1.9rem; padding: 0.1rem 0.8rem; font-size: 0.95rem; color: var(--quiet); background: none; border-color: transparent; }
+.panel-tabs button:hover:not(:disabled) { color: var(--ink); background: rgb(var(--button) / 0.2); }
+.panel-tabs [aria-selected="true"] { color: var(--ink); background: rgb(var(--button) / 0.22); border-color: var(--line); }
+.panel-tabs button:disabled { opacity: 0.4; cursor: default; }
+#weapon-group { color: var(--quiet); }
+.pane:not([hidden]) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+#pane-assists { overflow: hidden auto; }
+#assist-values { row-gap: 0.35rem; align-content: start; }
+#assist-values dt { font-size: 0.95rem; }
+#assist-values dd { font-size: 1.05rem; }
 
 /* Actions */
 footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; }
@@ -619,8 +632,28 @@ footer.panel { padding-top: 0.5rem; }
 #refinery-list time { color: var(--quiet); }
 #buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; max-height: 7.6rem; overflow: hidden auto; }
 #buttons p { flex-basis: 100%; color: var(--quiet); }
-.action { display: flex; flex: 1 1 6.8rem; }
+/* A button left alone on the last row stays button-sized instead of stretching across the bar. */
+.action { display: flex; flex: 1 1 6.8rem; max-width: 16rem; }
 .action.holdable { flex-basis: 9.4rem; } /* Its own width and a narrow hold button, not two buttons' widths. */
+/* More than one row (set by fitButtons): slim buttons, as in short windows, so two rows fit. */
+#buttons.compact .action button { flex-direction: row; gap: 0.4rem; min-height: 2.6rem; padding-block: 0.15rem; line-height: 1.05; }
+#buttons.compact .action { flex-basis: 8.4rem; }
+#buttons.compact .action.holdable { flex-basis: 10.6rem; }
+/* A group of buttons: one button on the bar, and its buttons in a box that opens above the bar. */
+.action.group button > span { color: var(--quiet); }
+.action.group button[aria-expanded="true"] { background: rgb(var(--button) / 0.4); border-color: var(--accent); }
+footer { position: relative; }
+#group-popup:not([hidden]) {
+  position: absolute; bottom: calc(100% + 0.4rem); z-index: 5; width: max-content; max-width: 100%;
+  display: flex; flex-wrap: wrap; gap: 0.5rem; max-height: 50vh; overflow: hidden auto;
+  padding: 0.75rem; border: 1px solid var(--accent); border-radius: 0.9rem;
+  background: linear-gradient(165deg, rgb(var(--panel-hi) / 0.98), rgb(var(--panel) / 0.98) 40%);
+  box-shadow: 0 0.5rem 2rem rgb(0 0 0 / 0.5);
+}
+#group-popup[data-side="left"] { left: 0; }
+#group-popup[data-side="right"] { right: 0; }
+#group-popup:not([hidden]) { display: grid; grid-template-columns: repeat(var(--columns, 4), minmax(0, 12rem)); }
+#group-popup .action { max-width: none; }
 .action button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.15rem; min-height: 3.5rem; padding: 0.3rem 0.4rem; line-height: 1.1; }
 .action .icon { width: 1.5rem; height: 1.5rem; }
 .action small { font-size: 0.75rem; color: var(--quiet); }
@@ -649,6 +682,22 @@ dialog form { text-align: right; }
 .pin-order li + li { border-top: 1px solid var(--line); }
 .pin-order li:hover, .pin-order li:focus-within { background: rgb(var(--panel-hi) / 0.6); }
 .pin-order li.absent { color: var(--dim); }
+/* A group in the order list: its own row, then its buttons indented under it. */
+.pin-order li.group-row { display: block; padding: 0; }
+.pin-order li.group-row:is(:hover, :focus-within) { background: none; }
+.group-head { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem; padding: 0.2rem 0.4rem; border-radius: 4px; }
+.group-head:is(:hover, :focus-within) { background: rgb(var(--panel-hi) / 0.6); }
+.group-head input { flex: 1; max-width: 18rem; min-height: 2.2rem; padding: 0.2rem 0.6rem; }
+.group-head button:last-child { margin-left: auto; }
+.pin-order .pin-order { margin: 0 0 0.3rem 2.75rem; border-left: 1px solid var(--line); }
+.pin-order li.note { color: var(--quiet); }
+#picker button[data-armed] { color: var(--warning); border-color: var(--warning); }
+/* Choose buttons: a heading with its "Make a group" button, and rows with a place to put the button. */
+.choice-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.choice-head button { min-height: 2rem; padding: 0.1rem 0.7rem; font-size: 0.85rem; }
+.choice { display: flex; align-items: center; gap: 0.75rem; }
+.choice label { flex: 1; }
+.choice select { width: auto; max-width: 14rem; min-height: 2.2rem; padding: 0.2rem 0.5rem; }
 .pin-order button { min-height: 2rem; padding: 0.1rem 0.7rem; }
 .pin-order button + button { margin-left: -0.5rem; }
 .pin-order button:disabled { opacity: 0.3; cursor: default; }
@@ -658,13 +707,19 @@ dialog form { text-align: right; }
 /* With both lines, the deck needs a little more height. */
 @media (min-aspect-ratio: 11/10) {
   :root:has(#mission:not(.empty, [hidden]) + #stats:not(.empty, [hidden])) { font-size: clamp(10px, min(1.25vw, 1.79vh), 30px); }
+  /* Two rows of slim actions are 2.2rem taller than one row of tall ones: 2.5rem more height. */
+  :root:has(#buttons.two-rows) { font-size: clamp(10px, min(1.25vw, 1.77vh), 30px); }
+  :root:has(#mission:not(.empty, [hidden]) + #stats:not(.empty, [hidden])):has(#buttons.two-rows) { font-size: clamp(10px, min(1.25vw, 1.71vh), 30px); }
 }
 
 /* Tall windows: the ship or player across the top, the other two columns below. */
 @media (max-aspect-ratio: 11/10) {
   :root { font-size: clamp(10px, min(2vw, 1.12vh), 30px); }
+  :root:has(#buttons.two-rows) { font-size: clamp(10px, min(2vw, 1.09vh), 30px); }
   :root:has(#stats:not(.empty, [hidden])) { font-size: clamp(10px, min(2vw, 1.06vh), 30px); }
+  :root:has(#stats:not(.empty, [hidden])):has(#buttons.two-rows) { font-size: clamp(10px, min(2vw, 1.033vh), 30px); }
   :root:has(#mission:not(.empty, [hidden])) { font-size: clamp(10px, min(2vw, 1.03vh), 30px); }
+  :root:has(#mission:not(.empty, [hidden])):has(#buttons.two-rows) { font-size: clamp(10px, min(2vw, 1.004vh), 30px); }
   #stats { display: grid; grid-template-columns: auto 1fr; }
   header { grid-template-columns: 1fr auto; }
   #contexts { grid-row: 2; grid-column: 1 / -1; justify-content: center; }

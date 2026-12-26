@@ -159,7 +159,10 @@
           <dl class="jump" id="jump-values"></dl>
           <dl class="pairs" id="quantum-values"></dl>
         </div>
-        <div class="view" data-view="flight"><dl class="pairs" id="assist-values"></dl></div>
+        <div class="view" data-view="flight">
+          <p>Flight assists are shown in every mode, in the right column under Assists.</p>
+          <button type="button" id="show-assists">Show assists</button>
+        </div>
         <div class="view" data-view="guns"><dl class="pairs" id="aiming-values"></dl></div>
         <div class="view" data-view="missiles"><p>The game sends no missile count, type or lock.</p></div>
         <div class="view" data-view="scan">
@@ -182,9 +185,20 @@
         <ul class="systems" id="systems"></ul>
       </section>
       <section class="panel grow shrink" id="weapon-panel">
-        <h2>Weapons <span id="weapon-group"></span></h2>
-        <dl class="chips" id="weapon-values"></dl>
-        <ul class="systems" id="weapon-list"></ul>
+        <div class="panel-head">
+          <div class="panel-tabs" id="right-tabs" role="tablist" aria-label="Weapons or flight assists">
+            <button type="button" role="tab" id="tab-weapons" aria-controls="pane-weapons">Weapons</button>
+            <button type="button" role="tab" id="tab-assists" aria-controls="pane-assists">Assists</button>
+          </div>
+          <span id="weapon-group"></span>
+        </div>
+        <div class="pane" id="pane-weapons" role="tabpanel" aria-labelledby="tab-weapons">
+          <dl class="chips" id="weapon-values"></dl>
+          <ul class="systems" id="weapon-list"></ul>
+        </div>
+        <div class="pane" id="pane-assists" role="tabpanel" aria-labelledby="tab-assists" hidden>
+          <dl class="pairs" id="assist-values"></dl>
+        </div>
       </section>
     </div>
   </main>
@@ -201,6 +215,7 @@
       <button type="button" id="choose">Choose actions</button>
     </div>
     <div id="buttons"></div>
+    <div id="group-popup" role="group" hidden></div>
   </footer>
 
   <dialog id="sessions" aria-labelledby="sessions-title">

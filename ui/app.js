@@ -682,7 +682,7 @@ updaters.push((f) => {
 });
 
 const quantum = (f) => f.ship?.quantum;
-hideWithout('weapon-panel', (f) => f.weapons);
+hideWithout('weapon-panel', (f) => f.weapons || f.ship?.assists);
 hideWithout('systems-panel', (f) => f.ship?.power || f.ship?.conditions);
 // The game names the target only while it aligns or travels, and sends the arrival time only while
 // it travels. It calls the drive idle, our "Ready", while that spools and calibrates.
@@ -937,6 +937,44 @@ for (const [key, label] of [['missile', 'Missile warning'], ['hit', 'Incoming hi
   });
 }
 
+// The right column's lower panel shows the weapons or the flight assists, the player's choice, in
+// every mode. A ship that sends only one of them shows that one.
+const RIGHT_TAB_KEY = 'right-panel';
+let rightChoice = localStorage.getItem(RIGHT_TAB_KEY) === 'assists' ? 'assists' : 'weapons';
+let rightShown = null;
+let rightHas = { weapons: true, assists: true };
+function showRightTab() {
+  let tab = rightChoice;
+  if (!rightHas[tab] && rightHas[tab === 'weapons' ? 'assists' : 'weapons']) tab = tab === 'weapons' ? 'assists' : 'weapons';
+  for (const name of ['weapons', 'assists']) {
+    const button = $(`tab-${name}`);
+    button.setAttribute('aria-selected', String(name === tab));
+    button.tabIndex = name === tab ? 0 : -1;
+    button.disabled = !rightHas[name];
+    $(`pane-${name}`).hidden = name !== tab;
+  }
+  $('weapon-group').hidden = tab !== 'weapons';
+  rightShown = tab;
+}
+function chooseRightTab(tab, focus = false) {
+  rightChoice = tab;
+  store(RIGHT_TAB_KEY, tab);
+  showRightTab();
+  if (focus) $(`tab-${rightShown}`).focus();
+}
+for (const name of ['weapons', 'assists']) $(`tab-${name}`).addEventListener('click', () => chooseRightTab(name));
+$('right-tabs').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const other = rightShown === 'weapons' ? 'assists' : 'weapons';
+  if (rightHas[other]) chooseRightTab(other, true);
+});
+$('show-assists').addEventListener('click', () => chooseRightTab('assists', true));
+updaters.push((f) => {
+  const has = { weapons: Boolean(f.weapons), assists: Boolean(f.ship?.assists) };
+  if (has.weapons === rightHas.weapons && has.assists === rightHas.assists && rightShown) return;
+  rightHas = has;
+  showRightTab();
+});
 updaters.push((f) => setText($('weapon-group'), f.weapons?.group ?? ''));
 addValue('weapon-values', 'weapon', 'Ready', (f) => or(f.weapons?.list,
   (list) => `${list.filter((w) => w.ready).length} of ${list.length}`));
@@ -3095,7 +3133,7 @@ $('delete-session').addEventListener('click', async () => {
 // After a mouse or touch press, an action button gives up the keyboard focus, so a later Space or
 // Enter in this window cannot press it again; keyboard players keep it. Enter held down would
 // also repeat the press, so a repeated key never does.
-const ACTION_BUTTONS = '#buttons button, #mode-tabs button, [id$="-controls"] button';
+const ACTION_BUTTONS = '#buttons .action:not(.group) button, #group-popup button, #mode-tabs button, [id$="-controls"] button';
 document.addEventListener('click', (e) => {
   const button = e.target.closest?.(ACTION_BUTTONS);
   if (button && e.detail > 0) button.blur();
@@ -3105,11 +3143,30 @@ document.addEventListener('keydown', (e) => {
 }, true);
 
 let offered = [];
+// The bar, in order: action names, and "group:<id>" for a group of buttons.
 let pins = DEFAULT_PINS;
 try {
   const saved = JSON.parse(localStorage.getItem(PINS_KEY));
-  if (Array.isArray(saved)) pins = saved;
+  if (Array.isArray(saved)) pins = saved.filter((pin) => typeof pin === 'string');
 } catch { /* Keep the defaults. */ }
+// Groups of buttons: one button on the bar that opens the rest. Each action is in one place only,
+// on the bar or in one group. [{ id, name, actions: [action names, in order] }]
+const GROUPS_KEY = 'action-groups';
+let buttonGroups = [];
+try {
+  const saved = JSON.parse(localStorage.getItem(GROUPS_KEY));
+  if (Array.isArray(saved)) {
+    buttonGroups = saved.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && Array.isArray(g.actions))
+      .map((g) => ({ id: g.id, name: g.name, actions: g.actions.filter((a) => typeof a === 'string') }));
+  }
+} catch { /* No groups. */ }
+const GROUP_PREFIX = 'group:';
+const groupOf = (pin) => (pin.startsWith(GROUP_PREFIX) ? buttonGroups.find((g) => GROUP_PREFIX + g.id === pin) : undefined);
+// Where an action is: '' on the bar, a group's id, or null when it is not chosen.
+function actionPlace(name) {
+  if (pins.includes(name)) return '';
+  return buttonGroups.find((g) => g.actions.includes(name))?.id ?? null;
+}
 
 // Clearer names for the documented actions.
 const ACTION_NAMES = {
@@ -3137,6 +3194,7 @@ const ACTION_NAMES = {
   v_salvage_focus_fracture: 'Fracture', v_salvage_focus_disintegrate: 'Disintegrate',
   v_eject: 'Eject', v_self_destruct: 'Self destruct', v_emergency_exit: 'Emergency exit',
   v_jettison_volatile_cargo: 'Jettison cargo',
+  player_emotes: 'Emotes', emote_atease: 'At ease',
 };
 // Actions that cannot be undone, and the power switches (shields or engines off in a fight would be
 // hard to undo in time), fire only after the button is held for CONFIRM_MS, or clicked twice
@@ -3250,11 +3308,60 @@ const ACTION_ICONS = [
 ];
 // A control tower, for the ATC and docking requests, added to art.js's ICONS.
 ICONS.tower ??= '<path d="M9 21.5 10 10h4l1 11.5M7.5 21.5h9M7 6.5h10l-1.5 3.5h-7zM12 6.5V3.5M9.5 3.5h5"/>';
-const actionIcon = (name) => icon(ACTION_ICONS.find(([pattern]) => pattern.test(name))?.[1] ?? 'action');
+// Four squares, for a group of buttons.
+ICONS.group ??= '<rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/>';
+// The emotes, each with a small drawing of what it does: a face for a feeling, a figure for a pose,
+// a hand for a gesture. Added to art.js's ICONS as emote_<name>.
+{
+  const face = (inner) => `<circle cx="12" cy="12" r="9"/>${inner}`;
+  const eyes = '<path d="M9 10h.01M15 10h.01"/>';
+  const figure = (inner) => `<circle cx="12" cy="4.5" r="2"/>${inner}`;
+  const hand = '<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V11M11 11V5a1.5 1.5 0 0 1 3 0v6M14 11V6.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6c-2.6 0-3.8-1.4-5.4-4L4.4 14a1.5 1.5 0 0 1 2.5-1.6L8 14"/>';
+  const bubble = '<path d="M4 5h16v10h-9l-4 4v-4H4z"/>';
+  const EMOTES = {
+    agree: '<path d="M5 12.5 9.5 17 19 7.5"/>',
+    disagree: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+    angry: face('<path d="M7.5 8.5 10.5 10M16.5 8.5 13.5 10M8.5 16.5q3.5-2.5 7 0"/>'),
+    atease: figure('<path d="M12 6.5V14l-3 7M12 14l3 7M12 9l-3 4M12 9l3 4"/>'),
+    attention: figure('<path d="M12 6.5V21M8.5 8.5v6M15.5 8.5v6M8.5 8.5h7"/>'),
+    blah: `${bubble}<path d="M7 10q1.5-2 3 0t3 0 3 0"/>`,
+    bored: face('<path d="M8 10h2.5M13.5 10H16M9 15.5h6"/>'),
+    bow: '<circle cx="6.5" cy="8" r="2"/><path d="M8.5 9 15 11.5V21M15 21h-2.5M10.5 9.8 10 15"/>',
+    burp: '<circle cx="11" cy="13" r="8"/><path d="M8.5 11h.01M13.5 11h.01"/><ellipse cx="11" cy="16" rx="2" ry="1.5"/><path d="M18.5 4.5 20 3M19.5 7.5h2"/>',
+    cheer: figure('<path d="M12 6.5V15l-3 6M12 15l3 6M12 9 8 4.5M12 9l4-4.5"/>'),
+    chicken: '<circle cx="9" cy="7" r="3"/><path d="M6 7.5 3.5 8.5 6 9.5M9 10c-1 4 1 8 6 8s6-4 5-8c-2 1-5 1-8-1M13 18v3M16 18v3"/>',
+    clap: '<path d="M8 20l-3-7 4-6 3 4M16 20l3-7-4-6-3 4M12 3v2M7.5 4.5 9 6M16.5 4.5 15 6"/>',
+    come: '<path d="M18 5v6a4 4 0 0 1-4 4H6M10 11l-4 4 4 4"/>',
+    cry: face('<path d="M8 10q1.5 1 3 0M13 10q1.5 1 3 0M9 17q3-2 6 0M8.5 12.5q-1.5 2.5 0 3.5 1.5-1 0-3.5"/>'),
+    dance: '<path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/>',
+    failure: '<path d="M3 6l7 7 4-4 7 7M21 11v5h-5"/>',
+    flex: '<path d="M6.5 7v10M17.5 7v10M3.5 9.5v5M20.5 9.5v5M6.5 12h11"/>',
+    flirt: '<path d="M12 20s-8-5-8-10a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5-8 10-8 10z"/>',
+    gasp: face(`${eyes}<circle cx="12" cy="15.5" r="2"/>`),
+    gloat: face('<path d="M8 10h2.5M13.5 10H16M9 15q4 2 6-1.5"/>'),
+    greet: hand,
+    laugh: face('<path d="M7.5 10q1.5-1.5 3 0M13.5 10q1.5-1.5 3 0M8 13.5h8a4 4 0 0 1-8 0z"/>'),
+    launch: '<path d="M12 3c3 2 4 6 4 10l-2 3h-4l-2-3c0-4 1-8 4-10zM8 13l-3 3 3 1M16 13l3 3-3 1M11 19.5l1 1.5 1-1.5"/><circle cx="12" cy="9.5" r="1.5"/>',
+    point: '<path d="M3 11h12M11 7l4 4-4 4"/><circle cx="19" cy="11" r="2"/>',
+    rude: `${bubble}<path d="M8 8l2 4 2-4 2 4 2-4"/>`,
+    salute: '<circle cx="10" cy="6" r="2.5"/><path d="M10 8.5V15l-3 6M10 15l3 6M10 10.5h5l-2.5-5"/>',
+    sit: '<circle cx="9" cy="4.5" r="2"/><path d="M9 7v6h6v7M9 9.5l4 2M5 13v7M5 16h10"/>',
+    sleep: '<path d="M5 6h5l-5 6h5M13 11h4l-4 5h4M17 3h3l-3 4h3"/>',
+    smell: '<path d="M7 20c-2-3 2-5 0-8s2-5 0-8M12 20c-2-3 2-5 0-8s2-5 0-8M17 20c-2-3 2-5 0-8s2-5 0-8"/>',
+    taunt: face(`${eyes}<path d="M8.5 14h7M11 14v2a1.5 1.5 0 0 0 3 0v-2"/>`),
+    threaten: '<rect x="6" y="8" width="11" height="8" rx="2"/><path d="M9.5 8v8M13 8v8M17 11h1.5a1.5 1.5 0 0 1 0 3H17M8 16v4h7v-4"/>',
+    wait: '<path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9s8 4 8 9"/>',
+    wave: `${hand}<path d="M18.5 3.5q2 1.5 2 4M20.5 2q3 2 3 6"/>`,
+    whistle: '<circle cx="10" cy="13" r="7"/><path d="M8 11h.01M12 11h.01"/><circle cx="12" cy="15.5" r="1.2"/><path d="M18 9V3l3 1"/>',
+  };
+  for (const [name, drawing] of Object.entries(EMOTES)) ICONS[`emote_${name}`] ??= drawing;
+}
+const actionIcon = (name) => icon(name.startsWith('emote_') && ICONS[name] ? name
+  : ACTION_ICONS.find(([pattern]) => pattern.test(name))?.[1] ?? 'action');
 
 const readable = (name) => {
   if (ACTION_NAMES[name]) return ACTION_NAMES[name];
-  const words = name.replace(/^[a-z]_/, '').replaceAll('_', ' ');
+  const words = name.replace(/^[a-z]_/, '').replace(/^emote_/, '').replaceAll('_', ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
@@ -3314,38 +3421,131 @@ function drawControls() {
   }
 }
 
+/** One action's button (and its hold button, if the game lets it be held) in `parent`. */
+function addActionButton(parent, action) {
+  const box = element('div', parent);
+  box.className = action.holdable ? 'action holdable' : 'action';
+  const press = element('button', box);
+  press.append(actionIcon(action.action_name), readable(action.action_name));
+  press.title = action.action_name;
+  press.type = 'button';
+  if (needsConfirm(action.action_name)) {
+    box.className = 'action';
+    press.classList.add('confirm');
+    confirmByHolding(press, action);
+    return;
+  }
+  press.addEventListener('click', () => trigger(action));
+  if (action.holdable) {
+    const hold = element('button', box);
+    hold.append('Hold', document.createElement('br'), '1 s');
+    hold.type = 'button';
+    hold.setAttribute('aria-label', `Hold ${readable(action.action_name)} for 1 second`);
+    hold.addEventListener('click', () => trigger(action, HOLD_MS));
+  }
+}
+const offeredAction = (name) => offered.find((a) => a.action_name === name);
+const offeredIn = (group) => group.actions.map(offeredAction).filter(Boolean);
+
+let openGroup = null; // The id of the group whose buttons are open above the bar.
 function drawButtons() {
-  const pinned = pins.map((name) => offered.find((a) => a.action_name === name)).filter(Boolean);
   $('buttons').replaceChildren();
   $('choose').hidden = offered.length === 0;
-  for (const action of pinned) {
-    const group = element('div', $('buttons'));
-    group.className = action.holdable ? 'action holdable' : 'action';
-    const press = element('button', group);
-    press.append(actionIcon(action.action_name), readable(action.action_name));
-    press.title = action.action_name;
-    press.type = 'button';
-    if (needsConfirm(action.action_name)) {
-      group.className = 'action';
-      press.classList.add('confirm');
-      confirmByHolding(press, action);
+  let shown = 0;
+  for (const pin of pins) {
+    const group = groupOf(pin);
+    if (group) {
+      // A group the ship offers none of is left out, as an action it does not offer is.
+      if (offeredIn(group).length === 0) continue;
+      const box = element('div', $('buttons'));
+      box.className = 'action group';
+      const button = element('button', box);
+      button.type = 'button';
+      button.dataset.group = group.id;
+      button.append(icon('group'), group.name || 'Group', element('span', button, '▾'));
+      button.setAttribute('aria-controls', 'group-popup');
+      button.setAttribute('aria-expanded', String(openGroup === group.id));
+      button.addEventListener('click', () => showGroup(openGroup === group.id ? null : group.id));
+      shown++;
       continue;
     }
-    press.addEventListener('click', () => trigger(action));
-    if (action.holdable) {
-      const hold = element('button', group);
-      hold.append('Hold', document.createElement('br'), '1 s');
-      hold.type = 'button';
-      hold.setAttribute('aria-label', `Hold ${readable(action.action_name)} for 1 second`);
-      hold.addEventListener('click', () => trigger(action, HOLD_MS));
-    }
+    const action = offeredAction(pin);
+    if (!action) continue;
+    addActionButton($('buttons'), action);
+    shown++;
   }
   if (offered.length === 0) {
     element('p', $('buttons'), 'No actions available. Turn on Game Telemetry Actions in the game options, then reconnect.');
-  } else if (pinned.length === 0) {
+  } else if (shown === 0) {
     element('p', $('buttons'), 'Choose the actions you want as buttons here.');
   }
+  fitButtons();
+  drawGroup();
 }
+/**
+ * The open group's buttons, in a box above the bar. It stays open for several presses, and closes
+ * when its group button is pressed again, with Escape, or with a click anywhere outside it.
+ */
+function drawGroup() {
+  const popup = $('group-popup');
+  const group = buttonGroups.find((g) => g.id === openGroup);
+  const actions = group ? offeredIn(group) : [];
+  const button = $('buttons').querySelector(`[data-group="${openGroup}"]`);
+  if (!group || actions.length === 0 || !button) {
+    openGroup = null;
+    popup.hidden = true;
+    popup.replaceChildren();
+    return;
+  }
+  popup.replaceChildren();
+  popup.setAttribute('aria-label', group.name || 'Group');
+  for (const action of actions) addActionButton(popup, action);
+  // As wide as its buttons need, at the end of the bar its group button is nearer to.
+  const right = button.offsetLeft + button.offsetWidth / 2 > $('buttons').offsetWidth / 2;
+  popup.dataset.side = right ? 'right' : 'left';
+  popup.style.setProperty('--columns', String(Math.min(actions.length, 6)));
+  popup.hidden = false;
+}
+function showGroup(id, focus = true) {
+  const was = openGroup;
+  openGroup = id;
+  for (const button of $('buttons').querySelectorAll('[data-group]')) {
+    button.setAttribute('aria-expanded', String(button.dataset.group === id));
+  }
+  drawGroup();
+  if (!focus) return;
+  if (openGroup) $('group-popup').querySelector('button')?.focus();
+  else $('buttons').querySelector(`[data-group="${was}"]`)?.focus();
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!openGroup || e.target.closest?.('#group-popup, [data-group]')) return;
+  showGroup(null, false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && openGroup && !document.querySelector('dialog[open]')) showGroup(null);
+});
+/**
+ * The tall buttons fit one row of short labels. More buttons than one row holds, or labels that
+ * wrap and make the row taller: slim buttons (icon beside the label). On two rows the whole deck
+ * is made a little smaller (style.css, .two-rows), so the panels above keep their room. Short
+ * windows keep their one slim row, which scrolls.
+ */
+function fitButtons() {
+  const box = $('buttons');
+  box.classList.remove('compact', 'two-rows');
+  const items = [...box.querySelectorAll('.action')];
+  if (items.length === 0) return;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const rows = () => items.at(-1).offsetTop > items[0].offsetTop;
+  if (rows() || items.some((item) => item.offsetHeight > 3.6 * rem)) box.classList.add('compact');
+  if (rows() && !matchMedia('(max-height: 600px)').matches) box.classList.add('two-rows');
+}
+let fitQueued = false;
+window.addEventListener('resize', () => {
+  if (fitQueued) return;
+  fitQueued = true;
+  requestAnimationFrame(() => { fitQueued = false; fitButtons(); });
+});
 
 // A tick box or move button keeps the keyboard focus through the redraw. A move button that the
 // move disabled (its action reached the top or the end) hands it to the other one of its row.
@@ -3359,12 +3559,12 @@ function drawChoices() {
 }
 function buildChoices() {
   const wanted = $('filter').value.trim().toLowerCase();
-  const groups = new Map();
+  const categories = new Map();
   for (const action of offered) {
     const text = `${readable(action.action_name)} ${action.action_name} ${action.category}`.toLowerCase();
     if (!text.includes(wanted)) continue;
-    if (!groups.has(action.category)) groups.set(action.category, []);
-    groups.get(action.category).push(action);
+    if (!categories.has(action.category)) categories.set(action.category, []);
+    categories.get(action.category).push(action);
   }
   $('choices').replaceChildren();
   // Two views: "Choose buttons" (the filter and every action, with tick boxes) and "Put in order"
@@ -3377,68 +3577,201 @@ function buildChoices() {
   $('filter-row').hidden = pickerView === 'order';
   if (pickerView === 'order') {
     drawPinOrder();
-    if (pins.length === 0) element('p', $('choices'), 'No buttons chosen yet. Choose some first.');
     return;
   }
-  if (groups.size === 0) element('p', $('choices'), 'No actions match the filter.');
-  for (const [category, actions] of groups) {
-    element('h3', $('choices'), readable(category) || 'Other');
+  if (categories.size === 0) element('p', $('choices'), 'No actions match the filter.');
+  for (const [category, actions] of categories) {
+    const head = element('div', $('choices'));
+    head.className = 'choice-head';
+    element('h3', head, readable(category) || 'Other');
+    // Every action shown under this heading, as a new group of its own (the emotes, say).
+    const make = element('button', head, actions.length === 1 ? 'Make a group of it' : `Make a group of these ${actions.length}`);
+    make.type = 'button';
+    make.dataset.focus = `make 0 ${category}`;
+    make.addEventListener('click', () => {
+      const names = actions.map((a) => a.action_name);
+      const group = newGroup(readable(category) || 'Group');
+      group.actions = names;
+      leaveOtherPlaces(names, group.id);
+      saveChoices();
+      tellScreenReader(`Group ${group.name} made, with ${names.length} buttons. Put in order shows it.`);
+    });
     for (const { action_name: name } of actions) {
-      const label = element('label', $('choices'));
+      const row = element('div', $('choices'));
+      row.className = 'choice';
+      const label = element('label', row);
       const box = element('input', label);
       box.type = 'checkbox';
       box.dataset.focus = `pin 0 ${name}`;
-      box.checked = pins.includes(name);
+      const place = actionPlace(name);
+      box.checked = place !== null;
       label.append(actionIcon(name), readable(name));
       label.title = name;
       box.addEventListener('change', () => {
-        savePins(box.checked ? [...pins, name] : pins.filter((pin) => pin !== name));
+        leaveOtherPlaces([name], null);
+        if (box.checked) pins = [...pins, name];
+        saveChoices();
+      });
+      // A chosen action can go on the bar or into a group.
+      if (place === null || buttonGroups.length === 0) continue;
+      const where = element('select', row);
+      where.dataset.focus = `place 0 ${name}`;
+      where.setAttribute('aria-label', `Where ${readable(name)} goes`);
+      element('option', where, 'On the bar').value = '';
+      for (const g of buttonGroups) element('option', where, `In ${g.name || 'Group'}`).value = g.id;
+      where.value = place;
+      where.addEventListener('change', () => {
+        leaveOtherPlaces([name], null);
+        if (where.value === '') pins = [...pins, name];
+        else buttonGroups.find((g) => g.id === where.value)?.actions.push(name);
+        saveChoices();
       });
     }
   }
 }
 
-function savePins(next) {
-  pins = next;
+/** Takes the actions off the bar and out of every group but `keep`. */
+function leaveOtherPlaces(names, keep) {
+  pins = pins.filter((pin) => !names.includes(pin));
+  for (const g of buttonGroups) if (g.id !== keep) g.actions = g.actions.filter((a) => !names.includes(a));
+}
+function newGroup(name) {
+  const group = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, actions: [] };
+  buttonGroups.push(group);
+  pins = [...pins, GROUP_PREFIX + group.id];
+  return group;
+}
+function storeGroups() {
+  if (buttonGroups.length === 0) localStorage.removeItem(GROUPS_KEY);
+  else store(GROUPS_KEY, JSON.stringify(buttonGroups));
+}
+function saveChoices() {
   store(PINS_KEY, JSON.stringify(pins));
+  storeGroups();
   drawButtons();
   drawChoices();
 }
 /**
- * "Your buttons": the chosen actions in the order the button row shows them, each with buttons to
- * move it earlier or later. Only the saved list changes, as ticking a box does. An action this
- * ship does not offer stays in the list, dimmed, for the ships that do.
+ * A button that does its work on a second click within CONFIRM_AGAIN_MS, so a slip does not undo
+ * buttons and groups that took a while to put together.
+ */
+function clickTwice(button, armedText, work) {
+  const text = button.textContent;
+  let armed = null;
+  const disarm = () => {
+    clearTimeout(armed);
+    armed = null;
+    delete button.dataset.armed;
+    button.textContent = text;
+  };
+  button.addEventListener('click', () => {
+    if (armed) {
+      disarm();
+      work();
+      return;
+    }
+    button.dataset.armed = '';
+    button.textContent = armedText;
+    armed = setTimeout(disarm, CONFIRM_AGAIN_MS);
+  });
+  button.addEventListener('blur', disarm);
+}
+/**
+ * The move buttons of one row, first in the row, next to the name they move. They swap the entry
+ * with its neighbour in `list` (the bar, or one group's buttons: a button never leaves its group
+ * here), then save.
+ */
+function addMoveButtons(row, list, at, key, label) {
+  for (const [step, text, arrow] of [[-1, 'earlier', '↑'], [1, 'later', '↓']]) {
+    const move = element('button', row, arrow);
+    move.type = 'button';
+    move.dataset.focus = `move ${step} ${key}`;
+    move.setAttribute('aria-label', `Move ${label} ${text}`);
+    move.disabled = list[at + step] === undefined;
+    move.addEventListener('click', () => {
+      [list[at], list[at + step]] = [list[at + step], list[at]];
+      saveChoices();
+    });
+  }
+}
+function addOrderRow(list, name, entries, at) {
+  const row = element('li', list);
+  if (!offeredAction(name)) {
+    row.classList.add('absent');
+    row.title = `${name}: not offered by this ship or seat`;
+  }
+  addMoveButtons(row, entries, at, name, readable(name));
+  row.append(actionIcon(name), readable(name));
+}
+/**
+ * "Put in order": the bar's buttons and groups in order, each with buttons to move it earlier or
+ * later; under each group, its own buttons, which move only within it. An action this ship does
+ * not offer stays in the list, dimmed, for the ships that do. Groups are named and removed here.
  */
 function drawPinOrder() {
-  if (pins.length === 0) return;
+  const add = element('button', $('choices'), 'New group');
+  add.type = 'button';
+  add.dataset.focus = 'new 0 group';
+  add.addEventListener('click', () => {
+    const group = newGroup(`Group ${buttonGroups.length + 1}`);
+    saveChoices();
+    $('choices').querySelector(`[data-focus="name 0 ${group.id}"]`)?.select();
+  });
+  if (pins.length === 0) {
+    element('p', $('choices'), 'No buttons chosen yet. Choose some first.');
+    return;
+  }
   const list = element('ol', $('choices'));
   list.className = 'pin-order';
-  pins.forEach((name, at) => {
+  pins.forEach((pin, at) => {
+    const group = groupOf(pin);
+    if (!group) {
+      addOrderRow(list, pin, pins, at);
+      return;
+    }
     const row = element('li', list);
-    if (!offered.some((a) => a.action_name === name)) {
-      row.classList.add('absent');
-      row.title = `${name}: not offered by this ship or seat`;
-    }
-    // The move buttons come first, next to the name they move, not at the far end of a wide row.
-    for (const [step, text, arrow] of [[-1, 'earlier', '↑'], [1, 'later', '↓']]) {
-      const move = element('button', row, arrow);
-      move.type = 'button';
-      move.dataset.focus = `move ${step} ${name}`;
-      move.setAttribute('aria-label', `Move ${readable(name)} ${text}`);
-      move.disabled = !pins[at + step];
-      move.addEventListener('click', () => {
-        const next = [...pins];
-        [next[at], next[at + step]] = [next[at + step], next[at]];
-        savePins(next);
-      });
-    }
-    row.append(actionIcon(name), readable(name));
+    row.className = 'group-row';
+    const head = element('div', row);
+    head.className = 'group-head';
+    addMoveButtons(head, pins, at, pin, `group ${group.name || 'Group'}`);
+    head.append(icon('group'));
+    const name = element('input', head);
+    name.value = group.name;
+    name.maxLength = 40;
+    name.spellcheck = false;
+    name.dataset.focus = `name 0 ${group.id}`;
+    name.setAttribute('aria-label', 'Group name');
+    // Typing renames the group on the bar at once; the list is redrawn only when the box is left.
+    name.addEventListener('input', () => {
+      group.name = name.value.trim();
+      storeGroups();
+      drawButtons();
+    });
+    name.addEventListener('change', drawChoices);
+    const remove = element('button', head, 'Remove group');
+    remove.type = 'button';
+    remove.dataset.focus = `remove 0 ${group.id}`;
+    remove.setAttribute('aria-label', `Remove group ${group.name || 'Group'} and its buttons`);
+    clickTwice(remove, 'Click again to remove', () => {
+      buttonGroups = buttonGroups.filter((g) => g !== group);
+      pins = pins.filter((p) => p !== pin);
+      saveChoices();
+      tellScreenReader(`Group ${group.name || 'Group'} removed.`);
+    });
+    const inner = element('ol', row);
+    inner.className = 'pin-order';
+    if (group.actions.length === 0) element('li', inner, 'Empty. In Choose buttons, tick buttons and pick this group for them.').className = 'note';
+    group.actions.forEach((name, i) => addOrderRow(inner, name, group.actions, i));
   });
 }
-// Back to the default buttons; the saved choice is removed, so later changes to the defaults apply.
-$('pins-default').addEventListener('click', () => {
+// Back to the default buttons; the saved choice and any groups are removed, so later changes to
+// the defaults apply.
+clickTwice($('pins-default'), 'Click again to use defaults', () => {
   localStorage.removeItem(PINS_KEY);
   pins = [...DEFAULT_PINS];
+  buttonGroups = [];
+  storeGroups();
+  showGroup(null, false);
   drawButtons();
   drawChoices();
 });
