@@ -1,6 +1,6 @@
 [package]
 name = "pedestrian-flight-deck"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 # The highest rust-version among the locked dependencies (wry).
 rust-version = "1.92"

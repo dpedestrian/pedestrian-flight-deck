@@ -19,7 +19,7 @@ body:
     attributes:
       label: Deck version
       description: Shown in the deck under Settings > About (from 0.2.1). For 0.2.0, use the version you downloaded, or look in Windows Settings > Apps > Installed apps.
-      placeholder: "0.2.0"
+      placeholder: "0.2.1"
     validations:
       required: true
   - type: dropdown

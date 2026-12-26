@@ -29,7 +29,8 @@ $sums = foreach ($file in @($setupOut, $zip)) {
   $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
   "$hash  $(Split-Path -Leaf $file)"
 }
-$sums | Set-Content -Encoding ascii "$dist\SHA256SUMS.txt"
+# Unix line endings: `sha256sum -c` reads a Windows line ending as part of the file name.
+[IO.File]::WriteAllText("$dist\SHA256SUMS.txt", (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
 Remove-Item -Recurse -Force $stage
 Get-ChildItem $dist | Select-Object Name, Length
 $sums
