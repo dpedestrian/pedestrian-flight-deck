@@ -165,7 +165,7 @@ function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}
  * A faint line of the last minute of a value, put in `parent` before `before`. It is sampled
  * twice a second whatever the frame rate (a watcher, so it goes on while the window is hidden),
  * and redrawn as one SVG path only then, and not while the window is hidden. A gap in the data
- * breaks the line. The scale fits the minute shown, but
+ * breaks the line, and the line is hidden while the value has no reading. The scale fits the minute shown, but
  * spans at least `minSpan`, so a steady value is a flat line and not magnified noise; with
  * `zero`, 0 is always in range and drawn as a dotted line.
  */
@@ -190,6 +190,8 @@ function addTrend(parent, before, read, { minSpan, zero = false }) {
     samples.push(Number.isFinite(value) ? value : null);
     if (samples.length > TREND_SAMPLES) samples.shift();
     if (document.hidden) return;
+    // Hidden, not removed: it keeps its room, so the value beside it does not move.
+    svg.classList.toggle('blank', samples.at(-1) === null);
     const known = samples.filter((v) => v !== null);
     if (known.length < 2) {
       line.setAttribute('d', '');
@@ -454,12 +456,15 @@ const jumping = (f) => f.ship?.quantum?.state === 'Traveling';
 let lastJump = -Infinity;
 watchers.push((f) => { if (jumping(f)) lastJump = performance.now(); });
 let speedShown = null; // m/s; null while jumping or without data
+let inQuantum = false;
 function drawSpeed() {
-  setText($('speed'), or(speedShown, speed));
-  setText($('speed-unit'), SPEED_UNITS[settings.speedUnit].label);
+  setText($('speed'), inQuantum ? 'In quantum' : or(speedShown, speed));
+  setData($('speed'), 'words', inQuantum ? 'on' : '');
+  setText($('speed-unit'), inQuantum ? '' : SPEED_UNITS[settings.speedUnit].label);
 }
 updaters.push((f) => {
-  speedShown = jumping(f) ? null : f.speed_ms;
+  inQuantum = jumping(f);
+  speedShown = inQuantum ? null : f.speed_ms;
   drawSpeed();
 });
 updaters.push((f) => {
@@ -1176,7 +1181,23 @@ const TOAST_MS = 6000;
 const HANGAR_QUEUE_MS = 120000;
 const HANGAR_READY_MS = 60000;
 const FADE_MS = 600;
+const TOASTS_MAX = 2;
 const toasts = new Map(); // key -> [item, timer]
+/**
+ * Keeps the row to TOASTS_MAX notices. The least urgent goes first, then the oldest: red ones and
+ * the hangar's stay longest. Crimes, lost ships and refinery jobs are kept in their own lists.
+ */
+function trimToasts() {
+  const urgent = ([key, [item]]) => key === 'hangar' || item.dataset.level === 'danger';
+  const shown = [...toasts].filter(([, [item]]) => !item.classList.contains('out'));
+  while (shown.length > TOASTS_MAX) {
+    const at = Math.max(0, shown.findIndex((entry) => !urgent(entry)));
+    const [[key, [item, timer]]] = shown.splice(at, 1);
+    clearTimeout(timer);
+    item.remove();
+    toasts.delete(key);
+  }
+}
 function toast(key, text, level = '', ms = TOAST_MS) {
   const [old, timer] = toasts.get(key) ?? [];
   clearTimeout(timer);
@@ -1190,6 +1211,7 @@ function toast(key, text, level = '', ms = TOAST_MS) {
     toasts.set(key, [item, setTimeout(() => { item.remove(); toasts.delete(key); }, FADE_MS)]);
   };
   toasts.set(key, [item, setTimeout(fade, ms)]);
+  trimToasts();
 }
 
 // Finished refinery jobs stay listed, across reconnects and restarts, until dismissed. Only live
@@ -2990,7 +3012,8 @@ $('record').addEventListener('click', async () => {
       showResult('Recording to this computer, including your balance and location.');
     } else {
       setRecording(false);
-      showResult(await invoke('stop_recording'));
+      // Where it went is on hover only: the path is long, and holds the Windows user name.
+      showResult('Recording saved. See Recordings.', '', await invoke('stop_recording'));
     }
   } catch (error) {
     setRecording(false);
@@ -3036,6 +3059,11 @@ function activityBar(row, times) {
 
 const sessionDate = (id) => new Date(id * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 let chosenSession = null;
+let sessionPicked = false; // The player chose it, rather than the window opening on the newest.
+function allowDelete() {
+  $('delete-session').disabled = !sessionPicked;
+  $('delete-session').title = sessionPicked ? '' : 'Choose a recording first';
+}
 let deleteArmed = null; // [id, timer]: Delete needs a second click.
 function disarmDelete() {
   clearTimeout(deleteArmed?.[1]);
@@ -3043,6 +3071,7 @@ function disarmDelete() {
   setText($('delete-session'), 'Delete');
   setData($('delete-session'), 'level', '');
 }
+/** Lists the recordings and shows the newest. Delete waits until the player picks one. */
 async function drawSessions() {
   let sessions = [];
   try {
@@ -3059,11 +3088,21 @@ async function drawSessions() {
     pick.dataset.id = id;
     element('span', pick, sessionDate(id));
     element('small', pick, `${one(bytes / 1e6)} MB`);
-    pick.addEventListener('click', () => chooseSession(id));
+    pick.addEventListener('click', () => {
+      sessionPicked = true;
+      chooseSession(id);
+    });
   }
   if (!sessions.some((s) => s.id === chosenSession)) chosenSession = null;
-  if (sessions.length) chooseSession(chosenSession ?? sessions[0].id);
-  else showSummary(null);
+  sessionPicked = false;
+  allowDelete();
+  if (sessions.length === 0) {
+    showSummary(null);
+    return;
+  }
+  chooseSession(chosenSession ?? sessions[0].id);
+  // The list is made after the window opens, so the keyboard starts on it and not on a button below.
+  if ($('sessions').open) list.querySelector('[aria-pressed="true"]')?.focus();
 }
 async function chooseSession(id) {
   chosenSession = id;
@@ -3072,7 +3111,7 @@ async function chooseSession(id) {
   for (const pick of $('session-list').querySelectorAll('button')) {
     pick.setAttribute('aria-pressed', String(Number(pick.dataset.id) === id));
   }
-  $('delete-session').disabled = false;
+  allowDelete();
   $('session-summary').replaceChildren();
   element('p', $('session-summary'), 'Reading the recording…');
   try {
@@ -3087,7 +3126,6 @@ async function chooseSession(id) {
 function showSummary(summary, id) {
   const box = $('session-summary');
   box.replaceChildren();
-  $('delete-session').disabled = !summary;
   if (!summary) return;
   element('h3', box, `${sessionDate(id)}, ${duration(summary.length_s)} long`);
   const facts = element('dl', box);
@@ -3418,7 +3456,12 @@ async function loadActions() {
   drawButtons();
 }
 
-function showResult(text, level = '') {
+const RESULT_MS = 10000; // Then the row is free again. Errors stay until the next result.
+let resultTimer = null;
+function showResult(text, level = '', detail = text) {
+  clearTimeout(resultTimer);
+  if (text && level !== 'danger') resultTimer = setTimeout(showResult, RESULT_MS, '');
+  $('result').title = detail;
   setText($('result'), text);
   setData($('result'), 'level', level);
 }
@@ -3454,7 +3497,6 @@ function drawControls() {
       // One press each. A held press (Ping and Scan can be held) stays on the Actions bar's button.
       press.addEventListener('click', () => trigger(action));
     }
-    if (!$(id).hasChildNodes()) element('p', $(id), 'The game offers no actions for this mode.');
   }
 }
 

@@ -345,6 +345,7 @@ body[data-combat="fire"]::after { opacity: 1; animation: red-pulse 0.9s ease-in-
 .picture { flex: 1 1 0; min-height: 13rem; width: 100%; }
 
 .hero { position: relative; font-size: 4.6rem; line-height: 1; font-stretch: 85%; }
+#speed[data-words="on"] { font-size: 0.55em; color: var(--accent); }
 .hero small { margin-left: -0.6rem; font-size: 1.2rem; color: var(--quiet); }
 /* The balance is never cut short; the session change gives way first. */
 #earned { font-size: 0.85rem; color: var(--quiet); }
@@ -352,6 +353,7 @@ body[data-combat="fire"]::after { opacity: 1; animation: red-pulse 0.9s ease-in-
 
 /* Trend lines: the last minute, drawn faintly in the gap between a label and its value. */
 .trend { flex: 1 1 0; min-width: 2rem; height: 1.1rem; overflow: visible; }
+.trend.blank { visibility: hidden; }
 .trend path { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.65; }
 .histogram { width: 3.6rem; height: 0.9rem; align-self: center; }
 .histogram path { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; opacity: 0.7; }
@@ -522,11 +524,12 @@ dd { font-size: 1.2rem; text-align: right; overflow-wrap: anywhere; }
 .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.4rem, 1fr)); gap: 0.3rem; }
 #salvage-controls { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .controls button { min-height: 1.85rem; padding: 0.1rem 0.25rem; font-size: 0.9rem; line-height: 1.1; }
-.controls p { grid-column: 1 / -1; color: var(--quiet); }
+.view:has(> .controls:empty) { display: none; }
 
 /* Systems */
 .column .panel:has(+ .panel.empty) { flex: 1 0 auto; }
-#systems { flex: 1; align-content: stretch; }
+/* With no weapons below, the rows spread out a little, but not over the whole column. */
+#systems { flex: 1; align-content: stretch; max-height: 26rem; }
 .systems { display: grid; align-content: start; }
 .systems li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.6rem; padding: 0.16rem 0; border-top: 1px solid rgb(var(--tint) / 0.1); }
 .systems li:first-child { border-top: 0; }
@@ -582,7 +585,8 @@ footer.panel { padding-top: 0.5rem; }
 #record[data-recording="on"] .rec-dot { background: var(--danger); box-shadow: 0 0 0.35rem 0.1rem var(--danger), 0 0 1rem 0.2rem rgb(var(--danger-rgb) / 0.5); animation: rec-glow 1.6s ease-in-out infinite alternate; }
 @keyframes rec-glow { to { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { #record[data-recording="on"] .rec-dot { animation: none; } }
-#result { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#result:not(:empty) { min-width: 12rem; }
+#result { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Notices from the game's log: in this row, which holds no readings, then they fade away. */
 #toasts { display: flex; gap: 0.5rem; min-width: 0; flex: 0 1 auto; margin: 0; padding: 0; list-style: none; }
 #toasts li { min-width: 0; max-width: 24rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.15rem 0.7rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; transition: opacity 0.6s; animation: toast-in 0.3s ease-out; }
@@ -594,8 +598,10 @@ footer.panel { padding-top: 0.5rem; }
 #refinery { flex: none; border-color: currentColor; }
 #refinery-count { display: inline-block; min-width: 1.4em; margin-left: 0.3rem; padding: 0 0.35rem; border-radius: 0.6rem; background: var(--good); color: var(--on-accent); text-align: center; }
 #sessions { width: min(64rem, 94vw); height: min(46rem, 92vh); }
+/* One size with recordings, so the list stays under the mouse; only as tall as its text without. */
+#sessions:not(:has(#session-list button)) { height: fit-content; }
 .sessions { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(12rem, 17rem) 1fr; gap: 1rem; }
-#session-list { overflow: auto; margin: 0; padding: 0; list-style: none; display: grid; align-content: start; gap: 0.35rem; }
+#session-list { overflow: auto; margin: 0; padding: 0.25rem; list-style: none; display: grid; align-content: start; gap: 0.35rem; }
 #session-list button { width: 100%; display: flex; justify-content: space-between; gap: 0.5rem; text-align: left; }
 #session-list button[aria-pressed="true"] { border-color: var(--accent); background: rgb(var(--pressed) / 0.25); }
 #session-list span { flex: 1; }
@@ -652,7 +658,7 @@ footer.panel { padding-top: 0.5rem; }
 #settings .icon, #incidents .icon { display: block; width: 1.35rem; height: 1.35rem; }
 #incidents { position: relative; }
 #incidents-new { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--danger); color: var(--on-accent); font-weight: 600; font-size: 0.7rem; line-height: 1.1rem; }
-#incidents-dialog { height: min(44rem, 92vh); width: min(52rem, 94vw); }
+#incidents-dialog { height: fit-content; max-height: min(44rem, 92vh); width: min(52rem, 94vw); }
 #incidents-dialog .note, #incidents-result { margin: 0; color: var(--quiet); }
 #incidents-dialog .filter { display: flex; align-items: center; gap: 0.6rem; }
 #incidents-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
@@ -729,6 +735,7 @@ dialog[open] { display: flex; flex-direction: column; gap: 0.6rem; }
 dialog::backdrop { background: rgb(var(--deeper) / 0.7); }
 dialog h2 { font-size: 1.25rem; color: var(--ink); }
 dialog form { text-align: right; }
+dialog form button:disabled { opacity: 0.45; cursor: default; }
 #choices { flex: 1; overflow: auto; }
 #choices h3 { margin: 0.75rem 0 0.25rem; font-size: 1rem; font-weight: 400; color: var(--quiet); }
 #choices label { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
