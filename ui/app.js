@@ -1997,6 +1997,7 @@ const versionText = (v) => (v ? `${v.version}${v.build ? `, build ${v.build}` : 
 function reportText(groups) {
   const lines = [
     'Pedestrian Flight Deck incident report',
+    `Deck version: ${deckVersion ?? 'not known'}`,
     `Made ${utc(Date.now())} UTC. Times are UTC, local time in brackets.`,
     'Sources: [log] the game\'s Game.log notices, [telemetry] the game\'s telemetry, as the deck received them.',
   ];
@@ -2468,7 +2469,7 @@ function setSound(changes) {
   if (sound.mode !== 'voice') silence();
   drawSound();
 }
-// The Settings window: General, Alerts, Sound and Art tabs. Its header button is an icon only, to
+// The Settings window: General, Alerts, Sound, Art and About tabs. Its header button is an icon only, to
 // leave room for the connection status.
 $('settings').append(icon('mode'));
 function showSettingsTab(name) {
@@ -2491,6 +2492,25 @@ $('settings-tabs').addEventListener('keydown', (e) => {
   const next = step ? tabs[(at + step + tabs.length) % tabs.length] : e.key === 'Home' ? tabs[0] : tabs.at(-1);
   next.focus();
   next.click();
+});
+// About: the version comes from the backend (Cargo.toml), so it cannot drift from the build.
+let deckVersion = null;
+invoke('app_version').then((v) => {
+  deckVersion = v;
+  $('about-version').textContent = v;
+}).catch((error) => console.warn('Could not read the version:', error));
+$('about-copy').addEventListener('click', async () => {
+  const address = $('about-address').textContent;
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(address);
+    copied = true;
+  } catch {
+    // No clipboard access: select the address so Ctrl+C copies it.
+    getSelection().selectAllChildren($('about-address'));
+  }
+  $('about-copied').textContent = copied ? 'Copied' : 'Selected: press Ctrl+C to copy';
+  setTimeout(() => { $('about-copied').textContent = ''; }, 4000);
 });
 const SETTING_BOXES = {
   'auto-connect': 'autoConnect', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',

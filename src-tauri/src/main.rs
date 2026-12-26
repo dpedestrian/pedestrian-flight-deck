@@ -197,6 +197,12 @@ fn recordings_folder(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(data.join("recordings"))
 }
 
+/// The deck's version from Cargo.toml, for Settings > About and incident reports.
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Whether mock data and replay are available: debug builds only.
 #[tauri::command]
 fn is_dev_build() -> bool {
@@ -419,6 +425,7 @@ fn main() {
             find_game_passphrase,
             list_actions,
             trigger_action,
+            app_version,
             is_dev_build,
             list_recordings,
             start_recording,

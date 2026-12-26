@@ -600,6 +600,8 @@ footer.panel { padding-top: 0.5rem; }
 #incidents-list ul .source { flex: none; color: var(--quiet); font-size: 0.8rem; }
 #incidents-list li[data-kind="crime_against_you"] > span:not(.source), #incidents-list li[data-kind="died"] > span:not(.source) { color: var(--danger); }
 #settings-dialog { height: min(39rem, 92vh); }
+.about-name { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.25rem; }
+.about-address { font-family: ui-monospace, Consolas, monospace; user-select: all; overflow-wrap: anywhere; }
 :is(#settings-tabs, #picker-views) { display: flex; gap: 0.25rem; border-bottom: 1px solid rgb(255 255 255 / 0.15); padding-bottom: 0.5rem; }
 :is(#settings-tabs, #picker-views) [aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 #settings-dialog [role="tabpanel"]:not([hidden]) { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 0.4rem; }

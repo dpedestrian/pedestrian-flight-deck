@@ -223,6 +223,7 @@
       <button type="button" role="tab" id="tab-alerts" aria-controls="pane-alerts">Alerts</button>
       <button type="button" role="tab" id="tab-sound" aria-controls="pane-sound">Sound</button>
       <button type="button" role="tab" id="tab-art" aria-controls="pane-art">Art</button>
+      <button type="button" role="tab" id="tab-about" aria-controls="pane-about">About</button>
     </div>
     <section id="pane-general" role="tabpanel" aria-labelledby="tab-general">
       <label class="check"><input type="checkbox" id="auto-connect"> Connect when the deck starts</label>
@@ -284,6 +285,13 @@
       <p><button type="button" id="art-open">Open art folder</button> <button type="button" id="art-reload">Reload art</button> <button type="button" id="art-turn-all" title="Turn every picture a quarter to the right" disabled>Turn all</button> <button type="button" id="art-reset-turns" title="Put every picture back the way it came in, and each model back to its first side" disabled>Reset turns</button></p>
       <p id="art-ship" class="note">In a ship or vehicle, this shows the file name for its own picture.</p>
       <ul id="art-status" aria-live="polite"></ul>
+    </section>
+    <section id="pane-about" role="tabpanel" aria-labelledby="tab-about" hidden>
+      <p class="about-name">Pedestrian Flight Deck <span id="about-version"></span></p>
+      <p>Free and open source, under the BSD-3-Clause licence. Unofficial and independent: neither endorsed nor supported by Roberts Space Industries or Cloud Imperium Games.</p>
+      <p>Source code, downloads and bug reports:<br><span id="about-address" class="about-address">https://github.com/dpedestrian/pedestrian-flight-deck</span></p>
+      <p><button type="button" id="about-copy">Copy address</button> <span id="about-copied" class="note" role="status"></span></p>
+      <p class="note">When you report a bug, give the version shown above. The licences of the parts the deck is built from are next to the app, in LICENSE.txt and the licenses folder.</p>
     </section>
     <form method="dialog"><button type="button" id="settings-reset">Reset settings</button> <button class="primary">Done</button></form>
   </dialog>

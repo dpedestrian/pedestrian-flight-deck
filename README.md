@@ -134,7 +134,7 @@ Pedestrian Flight Deck is free and will stay free. There are no paid features, n
 
 ## Support
 
-For bugs and questions, open an issue on [GitHub Issues](https://github.com/dpedestrian/pedestrian-flight-deck/issues) in this repository.
+For bugs and questions, open an issue on [GitHub Issues](https://github.com/dpedestrian/pedestrian-flight-deck/issues) in this repository, and give the deck's version from Settings > About.
 
 For a privacy question or request that you don't want to make in public, use the private form: open the repository's **Security** tab and click **Report a vulnerability**. Only the author can see what you send there, so it works for privacy questions as well as security problems. An incident report saved from the Incidents window can help with a bug report; check it first, because it can contain other players' names.
 

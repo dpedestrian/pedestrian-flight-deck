@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Deck version
-      description: The version you downloaded, such as 0.2.0. Windows also shows it in Settings > Apps > Installed apps.
+      description: Shown in the deck under Settings > About (from 0.2.1). For 0.2.0, use the version you downloaded, or look in Windows Settings > Apps > Installed apps.
       placeholder: "0.2.0"
     validations:
       required: true
