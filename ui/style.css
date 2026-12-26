@@ -263,14 +263,23 @@ header { display: grid; grid-template-columns: 1fr auto 1.3fr; align-items: cent
 #contexts button { display: flex; align-items: center; gap: 0.4rem; min-height: 0; padding: 0.45rem 0.7rem; border: 0; border-radius: inherit; background: none; color: inherit; white-space: nowrap; }
 #contexts button:hover { background: rgb(var(--button) / 0.2); }
 #contexts li:has(> [aria-current]) { background: var(--accent); color: var(--on-accent); text-shadow: none; }
-#contexts li.live { box-shadow: inset 0 0 0 1px var(--accent); color: var(--ink); }
-#crimestat { flex: none; }
-/* The connection button carries the status on a small line above its label. */
-#change { min-width: 10.5rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.05rem; padding-block: 0.2rem; line-height: 1.15; background: rgb(var(--panel) / 0.7); flex: none; }
-#change small { display: flex; gap: 0.4rem; font-size: 0.8rem; color: var(--quiet); white-space: nowrap; }
+#contexts li.live { position: relative; box-shadow: inset 0 0 0 1px var(--accent); color: var(--ink); }
+/* While another view is held open, a dot marks the one the game is in. */
+#contexts li.live::after { content: ""; position: absolute; top: 0.25rem; right: 0.25rem; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--accent); }
+#crimestat { display: flex; align-items: center; justify-content: center; gap: 0.3rem; }
+#crimestat-number { font-size: 1.15rem; font-weight: 700; line-height: 1; }
+#crimestat-number:empty { display: none; }
+/* The connection button shows the status: a filled dot is connected, half is on its way, a ring is
+   not. What a press does is on hover. It keeps one width while connected, so the buttons beside it stay put. */
+#change { min-width: 7.6rem; display: flex; align-items: center; justify-content: center; gap: 0.4rem; padding-inline: 0.6rem; background: rgb(var(--panel) / 0.7); white-space: nowrap; flex: none; }
 #change:disabled { opacity: 1; cursor: default; }
-#change-label:empty { display: none; }
-#change-label { white-space: nowrap; }
+.link-dot { flex: none; width: 0.7rem; height: 0.7rem; border-radius: 50%; border: 0.12rem solid var(--dim); }
+#change[data-link="on"] .link-dot { border-color: var(--good); background: var(--good); }
+#change[data-link="on"] .link-dot:has(+ #mock-tag:not([hidden])) { border-color: var(--warning); background: var(--warning); }
+#change[data-link="changing"] .link-dot { border-color: var(--warning); background: linear-gradient(90deg, var(--warning) 50%, transparent 50%); }
+#change[data-editing="on"] :is(.link-dot, #mock-tag, #status) { display: none; }
+/* Said, not shown: the status beside "Mock data", and what the button does. */
+#mock-tag:not([hidden]) + #status, #change:not([data-editing="on"]) #change-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .tag { padding: 0.1rem 0.5rem; border: 1px solid currentColor; border-radius: 0.4rem; background: rgb(var(--panel) / 0.7); font-size: 0.9rem; flex: none; }
 #mock-tag { color: var(--warning); }
 
@@ -284,7 +293,7 @@ header { display: grid; grid-template-columns: 1fr auto 1.3fr; align-items: cent
 #connect .check input { flex: none; width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
 #connect .check:has(input:disabled) { color: var(--quiet); }
 #settings-dialog .check:has(input:disabled) { color: var(--dim); }
-#passphrase:disabled { opacity: 0.5; }
+#passphrase:disabled, #connect label:has(+ #passphrase:disabled) { opacity: 0.45; }
 #problem:empty { display: none; }
 #replay-row { display: grid; gap: 0.6rem; }
 #replay { flex: none; }
@@ -317,9 +326,9 @@ main { position: relative; flex: 1; min-height: 0; display: grid; grid-template-
 #banner { position: absolute; z-index: 2; top: 0.5rem; left: 50%; transform: translateX(-50%); max-width: 50%; display: flex; gap: 0.4rem; pointer-events: none; }
 #banner li { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.1rem 0.7rem; border: 1px solid currentColor; border-radius: 0.6rem; background: rgb(var(--deep) / 0.92); font-weight: 600; text-align: center; box-shadow: 0 0 0.8rem rgb(var(--deep) / 0.8); }
 #banner li:not([data-level]), #banner li[data-level=""] { color: var(--ink); }
-#paused { flex: none; }
-#critical { flex-shrink: 100; } /* Cut the list of critical readings short first, then a long event. */
-#sink-rate { flex: none; } /* Short; always whole. */
+#banner #paused { flex: none; }
+#banner #critical { flex-shrink: 100; } /* Cut the list of critical readings short first, then a long event. */
+#banner #sink-rate { flex: none; } /* Short; always whole. */
 /* A hit: the ship or player picture flashes red for a moment. */
 .picture.hit .craft { animation: hit-flash 0.7s ease-out; }
 @keyframes hit-flash { from { color: var(--danger); filter: drop-shadow(0 0 0.5rem var(--danger)) drop-shadow(0 0 1.4rem var(--danger)); } }
@@ -657,10 +666,11 @@ footer.panel { padding-top: 0.5rem; }
 #settings, #incidents { padding: 0.4rem 0.45rem; }
 #settings .icon, #incidents .icon { display: block; width: 1.35rem; height: 1.35rem; }
 #incidents { position: relative; }
-#incidents-new { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--danger); color: var(--on-accent); font-weight: 600; font-size: 0.7rem; line-height: 1.1rem; }
+#incidents-new { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 0.7rem; line-height: 1.1rem; }
 #incidents-dialog { height: fit-content; max-height: min(44rem, 92vh); width: min(52rem, 94vw); }
 #incidents-dialog .note, #incidents-result { margin: 0; color: var(--quiet); }
 #incidents-dialog .filter { display: flex; align-items: center; gap: 0.6rem; }
+#incidents-dialog .filter select { width: auto; }
 #incidents-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; }
 #incidents-list > li { padding: 0.6rem 0 0.6rem 0.75rem; border-bottom: 1px solid rgb(255 255 255 / 0.08); border-left: 3px solid var(--warning); }
 #incidents-list > li[data-level="danger"] { border-left-color: var(--danger); }
@@ -679,11 +689,17 @@ footer.panel { padding-top: 0.5rem; }
 #settings-dialog { height: min(39rem, 92vh); }
 .about-name { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.25rem; }
 .about-address { font-family: ui-monospace, Consolas, monospace; user-select: all; overflow-wrap: anywhere; }
-:is(#settings-tabs, #picker-views) { display: flex; gap: 0.25rem; border-bottom: 1px solid rgb(255 255 255 / 0.15); padding-bottom: 0.5rem; }
-:is(#settings-tabs, #picker-views) [aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* A window's tabs are underlined, so they look like neither its buttons nor the game mode switch. */
+:is(#settings-tabs, #picker-views) { flex: none; display: flex; gap: 0.25rem; border-bottom: 1px solid rgb(255 255 255 / 0.15); }
+:is(#settings-tabs, #picker-views) button { margin-bottom: -1px; border: 0; border-bottom: 0.2rem solid transparent; border-radius: 0.4rem 0.4rem 0 0; background: none; color: var(--quiet); }
+:is(#settings-tabs, #picker-views) button:hover { background: rgb(var(--button) / 0.2); }
+:is(#settings-tabs, #picker-views) [aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
+:is(#settings-tabs, #picker-views) button:focus-visible { outline-offset: -3px; }
 #settings-dialog [role="tabpanel"]:not([hidden]) { flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: 0.4rem; }
 #settings-dialog fieldset { margin: 0; padding: 0; border: 0; }
 #settings-dialog legend { padding: 0; color: var(--quiet); }
+#settings-dialog .themes { flex: none; display: grid; grid-template-columns: 1fr 1fr; column-gap: 1rem; }
+.themes small { color: var(--quiet); }
 #settings-dialog .check { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
 #settings-dialog .check input { flex: none; width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
 #settings-dialog .note { margin: 0 0 0.4rem; color: var(--quiet); }

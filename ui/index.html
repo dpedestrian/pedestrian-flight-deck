@@ -29,7 +29,7 @@
   <header>
     <div class="place">
       <h1 id="title">Pedestrian Flight Deck</h1>
-      <p><span id="location"></span> <span id="armistice" class="tag" hidden>Armistice zone</span> <span id="crimestat" class="tag" hidden></span></p>
+      <p><span id="location"></span> <span id="armistice" class="tag" hidden>Armistice zone</span></p>
     </div>
     <ul id="contexts" aria-label="Current mode">
       <li data-mode="OnFoot" data-icon="person"><button type="button">On foot</button></li>
@@ -44,9 +44,9 @@
         <p><span id="balance"></span></p>
         <p><small id="earned"></small></p>
       </div>
-      <button type="button" id="incidents" aria-label="Incidents" title="Incidents"><span id="incidents-new" hidden></span></button>
+      <button type="button" id="incidents" aria-label="Incidents" title="Incidents"><span id="crimestat"><span id="crimestat-number"></span></span><span id="incidents-new" hidden></span></button>
       <button type="button" id="settings" aria-label="Settings" title="Settings"></button>
-      <button type="button" id="change" disabled><small><span id="mock-tag" hidden>Mock data</span><span id="status" role="status">Disconnected</span></small><span id="change-label"></span></button>
+      <button type="button" id="change" disabled><i class="link-dot"></i><span id="mock-tag" hidden>Mock data</span><span id="status" role="status">Disconnected</span><span id="change-label"></span></button>
     </div>
   </header>
 
@@ -237,16 +237,16 @@
         <label class="check"><input type="radio" name="speed-unit" value="ms"> m/s, as the ship HUD shows it</label>
         <label class="check"><input type="radio" name="speed-unit" value="kmh"> km/h</label>
       </fieldset>
-      <fieldset>
+      <fieldset class="themes">
         <legend>Colours</legend>
-        <label class="check"><input type="radio" name="theme" value="blue"> <span class="swatches" data-theme="blue" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Blue, as the visor HUD on foot</label>
-        <label class="check"><input type="radio" name="theme" value="yellow"> <span class="swatches" data-theme="yellow" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Yellow, as the MISC Hull C HUD</label>
-        <label class="check"><input type="radio" name="theme" value="green"> <span class="swatches" data-theme="green" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Green</label>
-        <label class="check"><input type="radio" name="theme" value="amber"> <span class="swatches" data-theme="amber" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Amber</label>
-        <label class="check"><input type="radio" name="theme" value="teal"> <span class="swatches" data-theme="teal" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Teal</label>
-        <label class="check"><input type="radio" name="theme" value="contrast"> <span class="swatches" data-theme="contrast" aria-hidden="true"><i></i><i></i><i></i><i></i></span> High contrast</label>
-        <label class="check"><input type="radio" name="theme" value="dark"> <span class="swatches" data-theme="dark" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Dark, plain greys</label>
-        <label class="check"><input type="radio" name="theme" value="vivid"> <span class="swatches" data-theme="vivid" aria-hidden="true"><i></i><i></i><i></i><i></i></span> Colourful: shields cyan, health blue, fuel violet</label>
+        <label class="check"><input type="radio" name="theme" value="blue"> <span class="swatches" data-theme="blue" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Blue <small>visor HUD on foot</small></span></label>
+        <label class="check"><input type="radio" name="theme" value="yellow"> <span class="swatches" data-theme="yellow" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Yellow <small>MISC Hull C HUD</small></span></label>
+        <label class="check"><input type="radio" name="theme" value="green"> <span class="swatches" data-theme="green" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Green</span></label>
+        <label class="check"><input type="radio" name="theme" value="amber"> <span class="swatches" data-theme="amber" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Amber</span></label>
+        <label class="check"><input type="radio" name="theme" value="teal"> <span class="swatches" data-theme="teal" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Teal</span></label>
+        <label class="check"><input type="radio" name="theme" value="contrast"> <span class="swatches" data-theme="contrast" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>High contrast</span></label>
+        <label class="check"><input type="radio" name="theme" value="dark"> <span class="swatches" data-theme="dark" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Dark <small>plain greys</small></span></label>
+        <label class="check" title="Shields cyan, health blue, fuel violet"><input type="radio" name="theme" value="vivid"> <span class="swatches" data-theme="vivid" aria-hidden="true"><i></i><i></i><i></i><i></i></span> <span>Colourful <small>a colour for each kind</small></span></label>
       </fieldset>
       <label class="check"><input type="checkbox" id="theme-follow"> Change with my ship</label>
       <p class="note">In a ship from a maker the deck knows, the colours follow its HUD: Anvil green, Drake amber, MISC and Argo yellow, Aegis teal, RSI, Origin and Crusader blue. These are close matches, not the game's exact colours. On foot, in EVA and in other ships, the colours above.</p>
@@ -321,10 +321,10 @@
     <form method="dialog"><button type="button" id="refinery-clear">Dismiss all</button> <button class="primary">Done</button></form>
   </dialog>
   <dialog id="picker" aria-labelledby="picker-title">
-    <h2 id="picker-title">Choose actions</h2>
-    <div id="picker-views" class="tabs" role="tablist" aria-label="Choose actions">
-      <button type="button" role="tab" id="view-choose" aria-controls="choices">Choose buttons</button>
-      <button type="button" role="tab" id="view-order" aria-controls="choices">Put in order</button>
+    <h2 id="picker-title">Actions</h2>
+    <div id="picker-views" class="tabs" role="tablist" aria-label="Actions">
+      <button type="button" role="tab" id="view-choose" aria-controls="choices">Choose</button>
+      <button type="button" role="tab" id="view-order" aria-controls="choices">Order</button>
     </div>
     <div id="filter-row">
       <label for="filter">Filter</label>

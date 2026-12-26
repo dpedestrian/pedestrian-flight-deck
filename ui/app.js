@@ -1012,10 +1012,12 @@ function weaponName(name) {
   const words = parts.map((part) => part.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/^[a-z]/, (c) => c.toUpperCase()));
   return { text: [sized, ...words].filter(Boolean).join(' '), maker: WEAPON_MAKERS[code] ?? code };
 }
+// A weapon that is not ready matters while the guns are up; in other modes it is only quiet.
 let shownWeapons;
 updaters.push((f) => {
   const list = f.weapons?.list ?? [];
-  const key = JSON.stringify(list);
+  const gunsUp = f.operator_mode === 'guns';
+  const key = JSON.stringify([gunsUp, list]);
   if (key === shownWeapons) return;
   shownWeapons = key;
   $('weapon-list').replaceChildren();
@@ -1025,7 +1027,7 @@ updaters.push((f) => {
     const { text, maker } = weaponName(weapon.name);
     element('span', row, text).title = [maker, weapon.name].filter(Boolean).join(' · ');
     element('span', row, weapon.ready ? 'Ready' : weapon.powered ? 'Not ready' : 'No power');
-    row.dataset.level = weapon.ready ? '' : 'off';
+    row.dataset.level = weapon.ready ? '' : gunsUp && weapon.powered ? 'warning' : 'off';
   }
   countHiddenWeapons();
 });
@@ -2156,6 +2158,27 @@ async function exportIncidents(groups, how) {
   }
 }
 
+/**
+ * The badge is the Incidents button and shows the CrimeStat, 0 to 5: green at 0, then amber, bold
+ * amber, red from 3 (as in the game's own colours) and blinking from 4. The number shows from 1.
+ * Without a reading (null) it is plain.
+ */
+const CRIME_LEVELS = ['good', 'warning', 'serious', 'danger', 'critical'];
+let crimeShown = null;
+let freshIncidents = 0;
+function showCrimeStat(crime) {
+  if (crime === crimeShown) return;
+  crimeShown = crime;
+  setData($('crimestat'), 'level', crime == null ? '' : CRIME_LEVELS[Math.min(crime, 4)]);
+  setText($('crimestat-number'), crime ? String(crime) : '');
+  nameBadge(freshIncidents);
+}
+function nameBadge(fresh) {
+  freshIncidents = fresh;
+  const name = ['Incidents', fresh && `${fresh} new`, crimeShown != null && `CrimeStat ${crimeShown}`].filter(Boolean).join(', ');
+  $('incidents').title = name;
+  $('incidents').setAttribute('aria-label', name);
+}
 const IMPORTANT = new Set(['died', 'downed', 'crime_against_you']);
 const isNews = (e) => e.at > incidentsSeen && (IMPORTANT.has(e.kind) || (e.kind === 'vehicle_destroyed' && e.yours));
 let deleteIncidentArmed = null; // [start, timer]: Delete needs a second click.
@@ -2163,8 +2186,7 @@ function drawIncidents() {
   const fresh = incidents.filter(isNews).length;
   setHidden($('incidents-new'), fresh === 0);
   setText($('incidents-new'), String(fresh));
-  $('incidents').title = fresh ? `Incidents: ${fresh} new` : 'Incidents';
-  $('incidents').setAttribute('aria-label', fresh ? `Incidents, ${fresh} new` : 'Incidents');
+  nameBadge(fresh);
   if (!$('incidents-dialog').open) return;
   // The list is redrawn on every save, during a fight too: a button keeps the keyboard focus.
   const list = $('incidents-list');
@@ -2219,7 +2241,7 @@ function drawIncidentList(list) {
     }
   }
 }
-$('incidents').append(icon('badge'));
+$('crimestat').prepend(icon('badge'));
 $('incidents').addEventListener('click', () => {
   incidentsSeen = Date.now();
   store(INCIDENTS_SEEN_KEY, String(incidentsSeen));
@@ -2337,7 +2359,9 @@ function showContext() {
     const live = Boolean(pinned) && item.dataset.mode === liveContext;
     item.classList.toggle('live', live);
     setHidden(item.querySelector('.visually-hidden'), !live);
-    const tip = live ? 'You are here in the game. Select to follow the game again.' : '';
+    const held = Boolean(pinned) && item.dataset.mode === pinned.view;
+    const tip = live ? 'You are here in the game. Select to follow the game again.'
+      : held ? 'Held on this view until the game moves on. Select the one with the dot to follow the game again.' : '';
     if (item.firstElementChild.title !== tip) item.firstElementChild.title = tip;
   }
 }
@@ -2412,10 +2436,7 @@ function drawNewest() {
   if ($('title').title !== maker) $('title').title = maker;
   const place = [frame.location, frame.pilot?.jurisdiction].filter(Boolean).join(' · ');
   setText($('location'), waiting ? '' : place);
-  const crime = waiting ? 0 : frame.pilot?.crime_stat ?? 0;
-  setHidden($('crimestat'), crime === 0);
-  setText($('crimestat'), `CrimeStat ${crime}`);
-  setData($('crimestat'), 'level', crime >= 3 ? 'danger' : 'warning');
+  showCrimeStat(waiting ? null : frame.pilot?.crime_stat ?? null);
   showBalance(frame.balance);
   setHidden($('armistice'), waiting || !frame.armistice_zone);
   setHidden($('mock-tag'), frame.source === 'LIVE');
@@ -2806,7 +2827,10 @@ function showPanels() {
   $('deck').hidden = $('mission').hidden = $('stats').hidden = $('actions').hidden = !connected || editing;
   // The button also carries the connection status, so it stays in view, unclickable, while not connected.
   $('change').disabled = !connected;
-  setText($('change-label'), !connected ? '' : editing ? 'Back to deck' : 'Change connection');
+  $('change').title = connected && !editing ? 'Change connection' : '';
+  setData($('change'), 'editing', editing ? 'on' : '');
+  // Shown while the form is open; before that, it only tells screen readers what the button does.
+  setText($('change-label'), !connected ? '' : editing ? 'Back to deck' : ', change connection');
 }
 
 // A failed connection arrives as "Disconnected: <error>" and the client keeps retrying. The header
@@ -2828,6 +2852,7 @@ function setStatus(status) {
   showLinkProblem(status);
   status = LINK_ERROR.test(status) ? 'Disconnected' : status;
   setText($('status'), status);
+  setData($('change'), 'link', status === 'Connected' ? 'on' : status === 'Disconnected' ? 'off' : 'changing');
   const now = status === 'Connected';
   if (now === connected) return;
   connected = now;
@@ -2837,7 +2862,8 @@ function setStatus(status) {
   deckWaiting = true;
   candidate = pinned = null;
   showContext();
-  $('banner').hidden = $('crimestat').hidden = true;
+  $('banner').hidden = true;
+  showCrimeStat(null);
   lifeSeen = event = null;
   jump = newJump();
   watchGround = groundWatch();
@@ -3380,7 +3406,7 @@ const MODE_CONTROLS = {
 // The first match gives the icon.
 const ACTION_ICONS = [
   [/landing/, 'gear'], [/doorlock|lock_door|lock_all_doors/, 'lock'], [/door/, 'door'], [/atc_|docking/, 'tower'],
-  [/flightready/, 'power'], [/light/, 'light'], [/shield/, 'shield'], [/missile/, 'missile'], [/weapon|gun|gimbal/, 'weapon'],
+  [/flightready/, 'power'], [/(?<!f)light/, 'light'], [/shield/, 'shield'], [/missile/, 'missile'], [/weapon|gun|gimbal/, 'weapon'],
   [/ping|radar|scan/, 'ping'], [/quantum|qt_|qdrive/, 'quantum'], [/mining/, 'mining'], [/salvage/, 'salvage'],
   [/thruster|engine|vtol/, 'engine'], [/cool/, 'cooler'], [/power/, 'power'],
   [/boost|afterburner/, 'boost'], [/master_mode|operator_mode/, 'mode'], [/ifcs|flight/, 'ship'],
@@ -3646,7 +3672,7 @@ function buildChoices() {
     categories.get(action.category).push(action);
   }
   $('choices').replaceChildren();
-  // Two views: "Choose buttons" (the filter and every action, with tick boxes) and "Put in order"
+  // Two views: "Choose" (the filter and every action, with tick boxes) and "Order"
   // (only the chosen buttons, with move buttons).
   for (const [id, view] of [['view-choose', 'choose'], ['view-order', 'order']]) {
     $(id).setAttribute('aria-selected', String(pickerView === view));
@@ -3673,7 +3699,7 @@ function buildChoices() {
       group.actions = names;
       leaveOtherPlaces(names, group.id);
       saveChoices();
-      tellScreenReader(`Group ${group.name} made, with ${names.length} buttons. Put in order shows it.`);
+      tellScreenReader(`Group ${group.name} made, with ${names.length} buttons. The Order tab shows it.`);
     });
     for (const { action_name: name } of actions) {
       const row = element('div', $('choices'));
@@ -3783,7 +3809,7 @@ function addOrderRow(list, name, entries, at) {
   row.append(actionIcon(name), readable(name));
 }
 /**
- * "Put in order": the bar's buttons and groups in order, each with buttons to move it earlier or
+ * "Order": the bar's buttons and groups in order, each with buttons to move it earlier or
  * later; under each group, its own buttons, which move only within it. An action this ship does
  * not offer stays in the list, dimmed, for the ships that do. Groups are named and removed here.
  */
@@ -3839,7 +3865,7 @@ function drawPinOrder() {
     });
     const inner = element('ol', row);
     inner.className = 'pin-order';
-    if (group.actions.length === 0) element('li', inner, 'Empty. In Choose buttons, tick buttons and pick this group for them.').className = 'note';
+    if (group.actions.length === 0) element('li', inner, 'Empty. On the Choose tab, tick buttons and pick this group for them.').className = 'note';
     group.actions.forEach((name, i) => addOrderRow(inner, name, group.actions, i));
   });
 }

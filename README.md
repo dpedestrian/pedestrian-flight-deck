@@ -36,7 +36,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 **On foot and in EVA**
 - Health, blood oxygen, hunger, thirst, heart rate, body temperature and intoxication.
 - Surroundings: location, whether the air is breathable, temperature, radiation, pressure and gravity.
-- Armistice zone and CrimeStat tags.
+- An armistice zone tag, and your CrimeStat on the badge at the top: green at 0, amber, then red from 3.
 
 **Alerts and sound**
 - Critical readings blink and are named at the top of the window.
