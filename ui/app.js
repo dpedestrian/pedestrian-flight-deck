@@ -3419,7 +3419,7 @@ function drawPinOrder() {
       row.classList.add('absent');
       row.title = `${name}: not offered by this ship or seat`;
     }
-    row.append(actionIcon(name), readable(name));
+    // The move buttons come first, next to the name they move, not at the far end of a wide row.
     for (const [step, text, arrow] of [[-1, 'earlier', '↑'], [1, 'later', '↓']]) {
       const move = element('button', row, arrow);
       move.type = 'button';
@@ -3432,6 +3432,7 @@ function drawPinOrder() {
         savePins(next);
       });
     }
+    row.append(actionIcon(name), readable(name));
   });
 }
 // Back to the default buttons; the saved choice is removed, so later changes to the defaults apply.

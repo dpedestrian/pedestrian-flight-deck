@@ -643,10 +643,14 @@ dialog form { text-align: right; }
 #choices label { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; }
 #choices input { width: 1.25rem; min-height: 1.25rem; height: 1.25rem; accent-color: var(--accent); }
 .pin-order { margin: 0.5rem 0 0; padding: 0; list-style: none; }
-.pin-order li { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem; }
+/* Move buttons on the left, a line between rows, and the row under the mouse or keyboard lit up,
+   so it is clear which button an arrow moves. */
+.pin-order li { display: flex; align-items: center; gap: 0.75rem; min-height: 2.5rem; padding: 0.2rem 0.4rem; border-radius: 4px; }
+.pin-order li + li { border-top: 1px solid var(--line); }
+.pin-order li:hover, .pin-order li:focus-within { background: rgb(var(--panel-hi) / 0.6); }
 .pin-order li.absent { color: var(--dim); }
 .pin-order button { min-height: 2rem; padding: 0.1rem 0.7rem; }
-.pin-order button:first-of-type { margin-left: auto; }
+.pin-order button + button { margin-left: -0.5rem; }
 .pin-order button:disabled { opacity: 0.3; cursor: default; }
 #filter-row { display: grid; gap: 0.25rem; }
 #settings-reset[data-armed] { color: var(--warning); border-color: var(--warning); }
