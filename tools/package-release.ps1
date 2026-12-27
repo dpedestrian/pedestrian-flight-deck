@@ -1,5 +1,8 @@
 # Packs a release after `cargo tauri build` (run in src-tauri): the portable zip, with the same
 # licence files and README the installer carries, and SHA256SUMS.txt for the installer and the zip.
+# The compiler writes the source paths of the crates into the program, and those hold the Windows user
+# name when Cargo keeps them in the user folder. So build with CARGO_HOME set to a folder outside it
+# (for example $env:CARGO_HOME = 'D:\cargo-release'); this script stops if the name is in the program.
 # Run from the project folder: powershell -File tools/package-release.ps1
 # Output goes to dist/ (not committed). Download names use dots, not spaces, because GitHub turns
 # spaces in release file names into dots and SHA256SUMS.txt must match the names people download.
@@ -10,6 +13,11 @@ $version = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Valu
 $release = "$root\src-tauri\target\release"
 $setup = Get-Item "$release\bundle\nsis\Pedestrian Flight Deck_${version}_x64-setup.exe"
 $dist = "$root\dist"
+
+$text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$release\pedestrian-flight-deck.exe"))
+if ($text -match ('(?i)Users[\\/]+' + [regex]::Escape((Split-Path -Leaf $env:USERPROFILE)))) {
+  throw 'The program contains the path of your user folder. Build it again with CARGO_HOME outside that folder.'
+}
 $stage = "$dist\Pedestrian Flight Deck $version"
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
