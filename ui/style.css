@@ -665,7 +665,8 @@ footer.panel { padding-top: 0.5rem; }
 #cargo-plan .verdict[data-level="danger"] { color: var(--danger); }
 #settings, #incidents { padding: 0.4rem 0.45rem; }
 #settings .icon, #incidents .icon { display: block; width: 1.35rem; height: 1.35rem; }
-#incidents { position: relative; }
+#settings, #incidents { position: relative; }
+#release-new { position: absolute; top: -0.25rem; right: -0.25rem; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--accent); }
 #incidents-new { position: absolute; top: -0.35rem; right: -0.35rem; min-width: 1.1rem; padding: 0 0.25rem; border-radius: 0.6rem; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 0.7rem; line-height: 1.1rem; }
 #incidents-dialog { height: fit-content; max-height: min(44rem, 92vh); width: min(52rem, 94vw); }
 #incidents-dialog .note, #incidents-result { margin: 0; color: var(--quiet); }

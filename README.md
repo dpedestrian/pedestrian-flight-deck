@@ -14,7 +14,7 @@ The deck warns you when it matters. Low fuel, low health and other critical read
 
 It also keeps track of your contracts and plans their cargo, shows hangar and refinery notices, and keeps an incident log of crimes against you and of ships lost and deaths, to help with bug reports. Buttons for common actions such as doors, lights, ATC and flight ready sit within reach, and each one acts only when you click it. You can record a session and look back over a summary afterwards, pick from colour themes (with alert colours for colour-blind players), or add your own ship and background art.
 
-Everything stays on your own PC. The deck connects only to the game running on the same machine. The one exception is an optional FleetYards.net lookup of ship cargo grids, which is off until you turn it on (see [Privacy and data](#privacy-and-data)).
+Everything stays on your own PC. The deck connects only to the game running on the same machine. The exceptions are an optional FleetYards.net lookup of ship cargo grids and a check for a new version, which run only if you turn them on or ask (see [Privacy and data](#privacy-and-data)).
 
 ### Limitations
 
@@ -124,8 +124,9 @@ A recording holds what the game's telemetry sent during the session: your ship, 
 **Other players' names.** The incident log shows other players' names as the game wrote them in its log, because its purpose is to say who did what to you. Those names stay on your PC. Recordings and their summaries leave out other players' names and your own name.
 
 **What leaves your PC**
-- Nothing, unless you turn on "Look up ship cargo grids on FleetYards.net" in Settings > General. It is off by default.
-- With it on, when you open the cargo plan in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for that ship's cargo grids. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
+- Nothing, unless you use one of the two lookups below. Both are off by default.
+- **New version check:** when you click "Check for a new version" in Settings > About, or once a day if you turn on "Check once a day" there, the deck asks GitHub (`api.github.com`) for this project's version numbers. This shows GitHub your IP address and the app's name, and nothing else. The deck only tells you about a newer version: it never downloads or installs one, and shows no text or link from the answer.
+- **FleetYards.net:** with "Look up ship cargo grids on FleetYards.net" on in Settings > General, when you open the cargo plan in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for that ship's cargo grids. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
 
 Nothing is uploaded anywhere else. There are no analytics, no tracking, no advertising and no accounts. Incident reports and recordings stay on your PC unless you choose to share them yourself.
 

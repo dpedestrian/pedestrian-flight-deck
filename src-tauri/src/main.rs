@@ -8,6 +8,7 @@ mod game_profile;
 mod mock;
 mod migrate;
 mod recording;
+mod releases;
 mod report;
 mod session;
 mod summary;
@@ -202,6 +203,13 @@ fn recordings_folder(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 #[tauri::command]
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// The newest release on GitHub. The window asks only when the player presses "Check now" or turned
+/// the daily check on.
+#[tauri::command]
+async fn check_for_release() -> Result<releases::Latest, String> {
+    tauri::async_runtime::spawn_blocking(releases::check).await.map_err(|e| e.to_string())?
 }
 
 /// Whether mock data and replay are available: debug builds only.
@@ -427,6 +435,7 @@ fn main() {
             list_actions,
             trigger_action,
             app_version,
+            check_for_release,
             is_dev_build,
             list_recordings,
             start_recording,

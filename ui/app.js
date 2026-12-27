@@ -528,7 +528,7 @@ const THEMES = ['blue', 'yellow', 'green', 'amber', 'teal', 'contrast', 'dark', 
 const ALERT_COLOURS = ['standard', 'redgreen', 'blueyellow'];
 const MAKER_THEMES = { ANVL: 'green', DRAK: 'amber', MISC: 'yellow', ARGO: 'yellow', AEGS: 'teal', RSI: 'blue', ORIG: 'blue', CRUS: 'blue' };
 const SETTING_DEFAULTS = {
-  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, speedUnit: 'ms',
+  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, releaseCheck: false, speedUnit: 'ms',
   theme: 'blue', alertColours: 'standard', themeFollowsShip: false, themeKeepsShip: false, tintOwnBackgrounds: false,
 };
 const SETTING_CHOICES = { speedUnit: Object.keys(SPEED_UNITS), theme: THEMES, alertColours: ALERT_COLOURS };
@@ -2660,6 +2660,7 @@ function showSettingsTab(name) {
     tab.tabIndex = chosen ? 0 : -1;
     $(tab.getAttribute('aria-controls')).hidden = !chosen;
   }
+  if (name === 'about') markRelease(null); // About says it in words.
 }
 for (const tab of $('settings-tabs').children) {
   tab.addEventListener('click', () => showSettingsTab(tab.id.slice(4)));
@@ -2693,14 +2694,55 @@ $('about-copy').addEventListener('click', async () => {
   $('about-copied').textContent = copied ? 'Copied' : 'Selected: press Ctrl+C to copy';
   setTimeout(() => { $('about-copied').textContent = ''; }, 4000);
 });
+// A newer version: the backend asks GitHub and hands back three numbers, never text or a link from
+// the answer. The deck only tells; the address to get it from is the one in About.
+const RELEASE_CHECKED_KEY = 'release-checked'; // When GitHub was last asked by itself, in ms.
+const DAY_MS = 24 * 60 * 60 * 1000;
+let releaseBusy = false;
+// A dot on the Settings button, which then opens About. It stays until About has been seen.
+let releaseUnseen = null;
+function markRelease(version) {
+  releaseUnseen = version;
+  setHidden($('release-new'), !version);
+  const label = version ? `Settings: version ${version} is available` : 'Settings';
+  $('settings').title = label;
+  $('settings').setAttribute('aria-label', label);
+}
+async function checkForRelease() {
+  if (releaseBusy) return;
+  releaseBusy = true;
+  $('release-check').disabled = true;
+  setText($('release-result'), 'Checking…');
+  let result;
+  try {
+    const { version, newer } = await invoke('check_for_release');
+    result = newer ? `Version ${version} is available, at the address above.` : 'You have the latest version.';
+    const seen = $('settings-dialog').open && !$('pane-about').hidden;
+    if (newer && !seen) markRelease(version);
+  } catch (error) {
+    console.warn('Could not check for a new version:', error);
+    result = 'Could not check. You can look at the address above.';
+  }
+  setText($('release-result'), result);
+  $('release-check').disabled = false;
+  releaseBusy = false;
+}
+// Counts from the last try, failed or not. A time in the future (a changed clock) does not count.
+function dailyReleaseCheck() {
+  const since = Date.now() - Number(localStorage.getItem(RELEASE_CHECKED_KEY));
+  if (!settings.releaseCheck || (since >= 0 && since < DAY_MS)) return;
+  if (store(RELEASE_CHECKED_KEY, String(Date.now()))) checkForRelease();
+}
+$('release-check').addEventListener('click', checkForRelease);
 const SETTING_BOXES = {
   'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',
-  'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
+  'release-daily': 'releaseCheck', 'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
 };
 for (const [id, key] of Object.entries(SETTING_BOXES)) {
   $(id).addEventListener('change', () => {
     setSetting(key, $(id).checked);
     if (key === 'fleetyards') drawContracts();
+    if (key === 'releaseCheck') dailyReleaseCheck();
     if (['themeFollowsShip', 'themeKeepsShip', 'tintOwnBackgrounds'].includes(key)) applyColours();
     if (key === 'themeFollowsShip') $('theme-keep').disabled = !settings.themeFollowsShip;
   });
@@ -2716,14 +2758,14 @@ for (const [name, key] of Object.entries(SETTING_RADIOS)) {
     });
   }
 }
-// Reset settings: the General, Alerts and Sound tabs only, never contracts, incidents, recordings or art.
+// Reset settings: every tab but Art, never contracts, incidents, recordings or art.
 // The first click asks for a second within 4 s, so one stray click changes nothing.
 let resetTimer;
 $('settings-reset').addEventListener('click', () => {
   const button = $('settings-reset');
   if (!button.dataset.armed) {
     button.dataset.armed = 'yes';
-    setText(button, 'Click again to reset General, Alerts and Sound');
+    setText(button, 'Click again to reset all settings but Art');
     resetTimer = setTimeout(disarmReset, 4000);
     return;
   }
@@ -2858,7 +2900,7 @@ function drawSettings() {
 $('settings-dialog').addEventListener('close', disarmReset);
 $('settings').addEventListener('click', () => {
   drawSettings();
-  showSettingsTab('general');
+  showSettingsTab(releaseUnseen ? 'about' : 'general');
   $('settings-dialog').showModal();
 });
 $('klaxon').addEventListener('change', () => setSound({ klaxon: $('klaxon').checked }));
@@ -3967,3 +4009,4 @@ $('filter').addEventListener('input', drawChoices);
 setContext('Menu');
 showPanels();
 loadRecordings();
+dailyReleaseCheck();

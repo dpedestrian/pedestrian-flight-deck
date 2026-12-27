@@ -45,7 +45,7 @@
         <p><small id="earned"></small></p>
       </div>
       <button type="button" id="incidents" aria-label="Incidents" title="Incidents"><span id="crimestat"><span id="crimestat-number"></span></span><span id="incidents-new" hidden></span></button>
-      <button type="button" id="settings" aria-label="Settings" title="Settings"></button>
+      <button type="button" id="settings" aria-label="Settings" title="Settings"><i id="release-new" hidden></i></button>
       <button type="button" id="change" disabled><i class="link-dot"></i><span id="mock-tag" hidden>Mock data</span><span id="status" role="status">Disconnected</span><span id="change-label"></span></button>
     </div>
   </header>
@@ -262,7 +262,7 @@
       </fieldset>
       <p class="note">The colours for ready, warning and danger. Critical readings also blink, and the header names them.</p>
       <label class="check"><input type="checkbox" id="fleetyards-lookup"> Look up ship cargo grids on FleetYards.net</label>
-      <p class="note">For the cargo plan in the Contracts window: checks whether the ticked contracts' boxes fit your ship. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. This is the deck's only connection beyond this PC, and FleetYards' grid data comes from the game files.</p>
+      <p class="note">For the cargo plan in the Contracts window: checks whether the ticked contracts' boxes fit your ship. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. FleetYards' grid data comes from the game files.</p>
     </section>
     <section id="pane-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <label class="check"><input type="checkbox" id="red-alert-on"> Red alert</label>
@@ -295,6 +295,9 @@
       <p>Free and open source, under the BSD-3-Clause licence. Unofficial and independent: neither endorsed nor supported by Roberts Space Industries or Cloud Imperium Games.</p>
       <p>Source code, downloads and bug reports:<br><span id="about-address" class="about-address">https://github.com/dpedestrian/pedestrian-flight-deck</span></p>
       <p><button type="button" id="about-copy">Copy address</button> <span id="about-copied" class="note" role="status"></span></p>
+      <p><button type="button" id="release-check">Check for a new version</button> <span id="release-result" role="status"></span></p>
+      <label class="check"><input type="checkbox" id="release-daily"> Check once a day, when the deck starts</label>
+      <p class="note">Asks GitHub for this project's version numbers and tells you if there is a newer one. The daily check puts a dot on the Settings button. The deck never downloads or installs it: get it from the address above. GitHub sees your IP address and the app's name; nothing else is sent.</p>
       <p class="note">When you report a bug, give the version shown above. The licences of the parts the deck is built from are next to the app, in LICENSE.txt and the licenses folder.</p>
     </section>
     <form method="dialog"><button type="button" id="settings-reset">Reset settings</button> <button class="primary">Done</button></form>
