@@ -109,6 +109,104 @@ function groundWatch() {
   };
 }
 
+// ---- The height to show. ----
+// In flight the radar measures from the ship's underside, and reads about 0 at touchdown. On the
+// ground it measures from the ship's body instead: a C2 jumps from 1 m to 16 m as it lands, and back
+// as it takes off. The jump can come some frames before the landed flag, and end some after it.
+const TOUCH_BELOW_M = 6;
+const TOUCH_JUMP_M = 1.5; // More than the vertical speed explains, from one frame to the next.
+const TOUCH_SPEED_MS = 6; // A jump while moving faster is a ledge, not a touchdown.
+const TOUCH_DRIFT_M = 2;
+
+/**
+ * Returns step(ship, now, speed) -> the height above ground in m: 0 while the ship stands on the
+ * ground, otherwise what the radar says; null without a reading.
+ */
+function heightWatch() {
+  let last = null; // { now, height } as the radar gave it.
+  let standing = null; // The radar's reading while the ship stands, or null in flight.
+  return function step(ship, now, speed) {
+    const height = ship?.radar_altitude_m ?? null;
+    if (height === null) {
+      last = standing = null;
+      return null;
+    }
+    if (ship.kind !== 'spaceship') return height;
+    const expected = last ? last.height + ((ship.vertical_speed_ms ?? 0) * (now - last.now)) / 1000 : height;
+    const jump = height - expected;
+    if (ship.landed === true) standing = height;
+    else if (standing !== null) {
+      // In flight again once the radar has jumped back, or has clearly left the reading it had.
+      if (jump < -TOUCH_JUMP_M || Math.abs(height - standing) > TOUCH_DRIFT_M || (speed ?? 0) > TOUCH_SPEED_MS) standing = null;
+    } else if (last && last.height < TOUCH_BELOW_M && jump > TOUCH_JUMP_M && (speed ?? 0) < TOUCH_SPEED_MS) standing = height;
+    last = { now, height };
+    return standing === null ? Math.max(0, height) : 0;
+  };
+}
+
+// ---- Low flight: when to show the large height scale, and how soon the ship meets the ground. ----
+const LOW_M = 1000;
+const LOW_LEAVE_M = 1100; // A margin, so flying along the limit does not flip the view.
+const LANDING_M = 100;
+const LANDING_LEAVE_M = 120;
+const LOW_AFTER_LANDING_MS = 10000;
+const CLOSING_WINDOW_MS = 1000;
+const CLOSING_MIN_MS = 0.5;
+const TIME_SHOWN_S = 60;
+// [seconds to the ground, m/s towards it]. The author's normal landings in 25 recordings closed at
+// up to 21.9 m/s, often with little time left, so only faster than that counts. Slower but too
+// fast for the height is the sink-rate warning's part.
+const CLOSE_MIN_MS = 23;
+const CLOSE_AMBER_S = 5;
+const CLOSE_RED_S = 2.5;
+
+/**
+ * Returns step(ship, now, height) -> { low, top, rate, seconds, level }: low while the large
+ * scale is to be shown, top is the top of that scale in m, rate is how fast the ground comes closer
+ * in m/s, seconds until the ship meets it (null when it does not, or not soon), level is '',
+ * 'amber' or 'red'. `height` is heightWatch()'s.
+ *
+ * The rate is the larger of the sink rate and the radar height's own fall, so ground that rises
+ * under a level ship counts. The latter is a median, as the radar can jump for a frame or two.
+ */
+function lowFlightWatch() {
+  const off = { low: false, top: LOW_M, rate: 0, seconds: null, level: '' };
+  let low = false;
+  let top = LOW_M;
+  let falls = []; // [time, m/s] of the last second.
+  let last = null;
+  let flying = -Infinity;
+  return function step(ship, now, height) {
+    if (!ship || height == null || ship.kind !== 'spaceship') {
+      low = false;
+      falls = [];
+      last = null;
+      flying = -Infinity;
+      return off;
+    }
+    const landed = ship.landed === true;
+    if (!landed) flying = now;
+    // Stays for a moment after touching down; a ship that was parked all along never shows it.
+    low = height < (low ? LOW_LEAVE_M : LOW_M) && now - flying < LOW_AFTER_LANDING_MS;
+    top = height < (top === LANDING_M ? LANDING_LEAVE_M : LANDING_M) ? LANDING_M : LOW_M;
+
+    if (last && now > last.now) falls.push([now, (last.height - height) / ((now - last.now) / 1000)]);
+    if (!last || now > last.now) last = { now, height };
+    falls = falls.filter(([at]) => now - at <= CLOSING_WINDOW_MS);
+    if (landed) return { ...off, low, top };
+    const sorted = falls.map(([, fall]) => fall).sort((a, b) => a - b);
+    const fall = sorted.length >= 5 ? sorted[sorted.length >> 1] : 0;
+    const rate = Math.max(0, -(ship.vertical_speed_ms ?? 0), fall);
+    const time = rate > CLOSING_MIN_MS ? height / rate : Infinity;
+    const fast = rate > CLOSE_MIN_MS;
+    return {
+      low, top, rate,
+      seconds: time < TIME_SHOWN_S ? time : null,
+      level: fast && time < CLOSE_RED_S ? 'red' : fast && time < CLOSE_AMBER_S ? 'amber' : '',
+    };
+  };
+}
+
 // ---- Red alert, from the ship's HIT and MISL lights. ----
 // In the author's one recorded fight the HIT light flashed for 1 to 2 s at each hit, with 2 to 35 s
 // between hits; the MISL light came on twice, for about 3 s. So the alert stays up until neither
@@ -154,4 +252,4 @@ function combatWatch() {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { groundWatch, combatWatch, CALLOUT_HEIGHTS };
+if (typeof module !== 'undefined') module.exports = { groundWatch, heightWatch, lowFlightWatch, combatWatch, CALLOUT_HEIGHTS };

@@ -167,9 +167,10 @@ function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}
  * and redrawn as one SVG path only then, and not while the window is hidden. A gap in the data
  * breaks the line, and the line is hidden while the value has no reading. The scale fits the minute shown, but
  * spans at least `minSpan`, so a steady value is a flat line and not magnified noise; with
- * `zero`, 0 is always in range and drawn as a dotted line.
+ * `zero`, 0 is always in range and drawn as a dotted line. The scale never starts below `floor`;
+ * `onScale` gets its ends, (low, high), at each redraw, or (null, null) while there is no line.
  */
-function addTrend(parent, before, read, { minSpan, zero = false }) {
+function addTrend(parent, before, read, { minSpan, zero = false, floor = -Infinity, onScale = null }) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'trend');
   svg.setAttribute('viewBox', `0 0 ${TREND_SAMPLES - 1} 20`);
@@ -196,13 +197,15 @@ function addTrend(parent, before, read, { minSpan, zero = false }) {
     if (known.length < 2) {
       line.setAttribute('d', '');
       axis.setAttribute('d', '');
+      onScale?.(null, null);
       return;
     }
     let low = Math.min(...known, ...(zero ? [0] : []));
     let high = Math.max(...known, ...(zero ? [0] : []));
     const span = Math.max(high - low, minSpan);
     const middle = (low + high) / 2;
-    low = middle - span / 2;
+    low = Math.max(floor, middle - span / 2);
+    onScale?.(low, low + span);
     const y = (v) => (1 + 18 * (1 - (v - low) / span)).toFixed(1);
     const start = TREND_SAMPLES - samples.length;
     let d = '';
@@ -474,31 +477,130 @@ updaters.push((f) => {
   if (maker) lastShipMaker = maker;
   applyColours(true);
 });
-// The speed's line sits in the hero line's empty corner, under the heading, so it adds no height.
-addTrend($('speed').parentElement, null, (f) => (jumping(f) ? null : f.speed_ms), { minSpan: 10 });
+// The speed's line fills the room between the speed and the compass, with its scale's ends beside it.
+addTrend($('speed-trend'), $('speed-trend').firstElementChild, (f) => (jumping(f) ? null : f.speed_ms), {
+  minSpan: 10,
+  floor: 0,
+  onScale: (low, high) => {
+    setText($('speed-high'), high === null ? '' : speed(high));
+    setText($('speed-low'), low === null ? '' : speed(low));
+  },
+});
 addValue('flight-values', null, 'Altitude', (f) => or(f.ship?.altitude_m, metres));
-const aboveGround = addValue('flight-values', null, 'Above ground', (f) => or(f.ship?.radar_altitude_m, metres))
+let shownHeight = null; // Above ground, 0 when landed (heightWatch in callouts.js); set once a frame.
+const aboveGround = addValue('flight-values', null, 'Above ground', () => or(shownHeight, metres))
   .parentElement.nextElementSibling;
-addTrend(aboveGround.parentElement, aboveGround, (f) => f.ship?.radar_altitude_m, { minSpan: 20 });
+addTrend(aboveGround.parentElement, aboveGround, () => shownHeight, { minSpan: 20 });
 const verticalSpeed = addValue('flight-values', null, 'Vertical speed',
   (f) => or(f.ship?.vertical_speed_ms, (v) => `${one(v)} m/s`), () => (ground.sink ? 'warning' : ''))
   .parentElement.nextElementSibling;
 addTrend(verticalSpeed.parentElement, verticalSpeed, (f) => f.ship?.vertical_speed_ms, { minSpan: 4, zero: true });
 addValue('flight-values', null, 'G-force (peak)',
   (f) => or(f.ship?.g_force, (v) => `${one(v)} (${or(f.ship.g_peak, one)})`));
+
+// Near the ground, below the speed: the height in larger type beside a scale with the last minute on it.
+addValue('low-values', null, 'Vertical', (f) => or(f.ship?.vertical_speed_ms, (v) => `${one(v)} m/s`), () => (ground.sink ? 'warning' : ''));
+addValue('low-values', null, 'Altitude', (f) => or(f.ship?.altitude_m, metres));
+addValue('low-values', null, 'G (peak)', (f) => or(f.ship?.g_force, (v) => `${one(v)} (${or(f.ship.g_peak, one)})`));
+{
+  const scale = $('low-scale');
+  const line = scale.querySelector('.line');
+  const area = scale.querySelector('.area');
+  const mark = scale.querySelector('.mark');
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((part) => {
+    const tick = element('b', scale);
+    tick.style.bottom = `${part * 100}%`;
+    return [element('span', tick), part];
+  });
+  // Tighter towards the ends, as on an aircraft's instrument, so a landing's small rates have the
+  // most room. The recordings' fastest descents were near 90 m/s.
+  const vsi = $('low-vsi');
+  const vsiRate = vsi.querySelector('.rate');
+  const vsiMark = vsi.querySelector('.mark');
+  const VSI_TOP = 100; // m/s
+  const vsiAt = (rate) => 50 + 50 * Math.sign(rate) * Math.sqrt(Math.min(1, Math.abs(rate) / VSI_TOP));
+  for (const rate of [100, 25, 5, 0, -5, -25, -100]) {
+    const tick = element('b', vsi);
+    tick.style.bottom = `${vsiAt(rate)}%`;
+    element('span', tick, whole(rate));
+    if (!rate) tick.className = 'zero';
+  }
+  let heights = [];
+  let next = 0;
+  let drawnTop = 0;
+  const at = (height) => Math.min(100, Math.max(0, (height / lowFlight.top) * 100));
+  const draw = () => {
+    drawnTop = lowFlight.top;
+    const start = TREND_SAMPLES - heights.length;
+    let d = '';
+    let fill = '';
+    let from = null; // Where the current run of readings began.
+    const close = (k) => { if (from !== null) fill += `L${k} 100L${from} 100Z`; from = null; };
+    heights.forEach((h, k) => {
+      const x = start + k;
+      if (h === null) { close(x - 1); return; }
+      const point = `${from === null ? 'M' : 'L'}${x} ${(100 - at(h)).toFixed(1)}`;
+      from ??= x;
+      d += point;
+      fill += point;
+    });
+    close(TREND_SAMPLES - 1);
+    line.setAttribute('d', d);
+    area.setAttribute('d', fill);
+  };
+  watchers.push((frame) => {
+    const now = performance.now();
+    if (now < next) return;
+    next = now + TREND_EVERY_MS;
+    const height = jumping(frame) ? null : shownHeight;
+    heights.push(Number.isFinite(height) ? height : null);
+    if (heights.length > TREND_SAMPLES) heights.shift();
+    if (lowFlight.low && !document.hidden) draw();
+  });
+  updaters.push((f) => {
+    const { low, top, seconds, level } = lowFlight;
+    setData($('flight-views'), 'show', low ? 'low' : 'cruise');
+    if (!low) return;
+    const height = shownHeight;
+    setText($('low-height'), whole(height));
+    setText($('low-time'), f.ship.landed ? 'Landed' : seconds === null ? '' : `Ground in ${Math.ceil(seconds)} s`);
+    setData($('flight-views'), 'close', level || (ground.sink ? 'amber' : ''));
+    for (const [label, part] of ticks) setText(label, whole(top * part));
+    if (drawnTop !== top) draw();
+    mark.style.bottom = `${at(height)}%`;
+    const climb = f.ship.vertical_speed_ms;
+    const known = Number.isFinite(climb);
+    setHidden(vsiMark, !known);
+    setHidden(vsiRate, !known);
+    if (known) {
+      const end = vsiAt(climb);
+      vsiMark.style.bottom = `${end}%`;
+      vsiRate.style.bottom = `${Math.min(50, end)}%`;
+      vsiRate.style.height = `${Math.abs(end - 50)}%`;
+    }
+  });
+}
 // Ground call-outs and the gear-up and sink-rate warnings (callouts.js), worked out once a frame
 // before anything is drawn. A called height lights up the "Above ground" value for a moment.
 let watchGround = groundWatch();
+let watchLow = lowFlightWatch();
+let watchHeight = heightWatch();
+let lowFlight = { low: false, top: 1000, rate: 0, seconds: null, level: '' };
 let ground = { call: null, gear: false, sink: false };
 const CALLOUT_FLASH_MS = 1500;
 let calloutTimer;
 function watchTheGround(frame, waiting) {
   const now = performance.now();
-  ground = watchGround(waiting ? null : frame.ship ?? null, now);
+  const ship = waiting ? null : frame.ship ?? null;
+  ground = watchGround(ship, now);
+  shownHeight = watchHeight(ship, now, frame.speed_ms);
+  lowFlight = watchLow(jumping(frame) ? null : ship, now, shownHeight);
   if (ground.call) {
     clearTimeout(calloutTimer);
-    setData(aboveGround, 'callout', ground.call);
-    calloutTimer = setTimeout(() => setData(aboveGround, 'callout', ''), CALLOUT_FLASH_MS);
+    for (const node of [aboveGround, $('low-height')]) setData(node, 'callout', ground.call);
+    calloutTimer = setTimeout(() => {
+      for (const node of [aboveGround, $('low-height')]) setData(node, 'callout', '');
+    }, CALLOUT_FLASH_MS);
     playCallout(ground.call);
   }
   soundWarnings(ground, now);
@@ -642,7 +744,13 @@ updaters.push((f) => {
   setData($('phase'), 'level', ground.gear ? 'warning' : '');
   const density = f.ship?.air_density == null ? '' : `Air density ${two(f.ship.air_density)} kg/m³`;
   if ($('phase').title !== density) $('phase').title = density;
-  setText($('heading'), or(f.ship?.heading, (v) => `${whole(v)}°`));
+  const heading = f.ship?.heading ?? null;
+  const degrees = heading === null ? NO_DATA : `${Math.round(heading) % 360}°`;
+  if ($('heading').textContent !== degrees) {
+    setText($('heading'), degrees);
+    $('compass').setAttribute('aria-label', heading === null ? 'Heading, no reading' : `Heading ${degrees}`);
+  }
+  $('compass-card').setAttribute('transform', `rotate(${(-(heading ?? 0)).toFixed(1)} 50 50)`);
 });
 
 // Quantum fuel drains in bursts while jumping, so only its refuelling gets a time.
@@ -3003,6 +3111,8 @@ function setStatus(status) {
   lifeSeen = event = null;
   jump = newJump();
   watchGround = groundWatch();
+  watchLow = lowFlightWatch();
+  watchHeight = heightWatch();
   ground = { call: null, gear: false, sink: false };
   watchCombat = combatWatch();
   combat = { red: false, underFire: false, missile: false };

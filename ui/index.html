@@ -122,8 +122,39 @@
     <div class="column left" data-for="Flight Mining Salvage">
       <section class="panel grow">
         <h2>Flight <span id="phase"></span></h2>
-        <p class="hero"><span id="heading" title="Heading"></span><span id="speed">—</span> <small id="speed-unit">m/s</small></p>
-        <dl class="spread" id="flight-values"></dl>
+        <div class="hero">
+          <p><span id="speed">—</span> <small id="speed-unit">m/s</small></p>
+          <div class="speed-trend" id="speed-trend" aria-hidden="true"><span><i id="speed-high"></i><i id="speed-low"></i></span></div>
+          <!-- The card turns under a fixed pointer, as on an aircraft's compass: ahead is up. -->
+          <svg class="compass" id="compass" viewBox="0 0 100 100" role="img" aria-label="Heading">
+            <circle cx="50" cy="50" r="47"/>
+            <g id="compass-card"><path d="M50 5v7" transform="rotate(30 50 50)"/><path d="M50 5v7" transform="rotate(60 50 50)"/><path d="M50 5v7" transform="rotate(120 50 50)"/><path d="M50 5v7" transform="rotate(150 50 50)"/><path d="M50 5v7" transform="rotate(210 50 50)"/><path d="M50 5v7" transform="rotate(240 50 50)"/><path d="M50 5v7" transform="rotate(300 50 50)"/><path d="M50 5v7" transform="rotate(330 50 50)"/><text x="50" y="20" class="north">N</text><text x="50" y="20" transform="rotate(90 50 50)">E</text><text x="50" y="20" transform="rotate(180 50 50)">S</text><text x="50" y="20" transform="rotate(270 50 50)">W</text></g>
+            <path class="ahead" d="M50 8l-6-9h12z"/>
+            <text id="heading" x="50" y="59">—</text>
+          </svg>
+        </div>
+        <!-- Two views in one place, below the speed: the usual readings, and the height scale near the ground. -->
+        <div class="flight-views" id="flight-views">
+          <dl class="spread" id="flight-values"></dl>
+          <div class="low">
+            <div class="low-readings">
+              <p>Above ground</p>
+              <p class="low-height"><span id="low-height">—</span> <small>m</small></p>
+              <p class="low-time" id="low-time"></p>
+              <dl id="low-values"></dl>
+            </div>
+            <div class="low-scale" id="low-scale" aria-hidden="true">
+              <svg viewBox="0 0 119 100" preserveAspectRatio="none"><path class="area"/><path class="line"/></svg>
+              <i class="mark"></i>
+              <span class="caption">Height, m</span>
+            </div>
+            <!-- A vertical speed indicator: 0 in the middle, climbing above it, sinking below. -->
+            <div class="low-scale vsi" id="low-vsi" aria-hidden="true">
+              <i class="rate"></i><i class="mark"></i>
+              <span class="caption">V/S, m/s</span>
+            </div>
+          </div>
+        </div>
       </section>
       <section class="panel">
         <h2>Fuel and boost</h2>

@@ -26,7 +26,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 ## Features
 
 **Flight and ship**
-- Speed (m/s or km/h), heading, altitude, height above ground, vertical speed and peak G-force.
+- Speed (m/s or km/h), heading, altitude, height above ground, vertical speed and peak G-force. Within 1 km of the ground, the height is shown in larger type beside a height scale and a vertical speed indicator, with the time to the ground at the present rate.
 - Hull health, each shield face on a picture of your ship, landing gear, doors, locks and lights.
 - Ship systems and their faults, hydrogen and quantum fuel, and boost.
 - Quantum travel: destination, arrival time, distance left, spool and calibration.
