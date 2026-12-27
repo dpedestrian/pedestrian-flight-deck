@@ -10,7 +10,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cargo = Get-Content "$root\src-tauri\Cargo.toml" -Raw
 $version = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-$release = "$root\src-tauri\target\release"
+# Ask Cargo where the build output is: a .cargo/config.toml can move it.
+Push-Location "$root\src-tauri"
+$release = "$((cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory)\release"
+Pop-Location
 $setup = Get-Item "$release\bundle\nsis\Pedestrian Flight Deck_${version}_x64-setup.exe"
 $dist = "$root\dist"
 
