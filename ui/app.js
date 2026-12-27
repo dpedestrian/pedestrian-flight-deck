@@ -1268,7 +1268,7 @@ const CONTRACTS_KEY = 'contracts';
 const ENDED_KEEP_MS = 60 * 60 * 1000; // An ended contract stays listed for an hour.
 const STALE_MS = 3 * 24 * 60 * 60 * 1000; // No news for three days: the game has surely dropped it.
 const OBJECTIVE_STATES = ['active', 'complete', 'withdrawn'];
-const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_done'];
+const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_done', 'part_delivered'];
 // Outcomes the deck gives itself: the game had dropped the contract without a word.
 const GONE = 'gone';
 const savedContracts = () => {
@@ -1319,7 +1319,7 @@ function noteContract(notice) {
     return;
   }
   // The game's own messages have no title: news only for a contract the deck knows.
-  const untitled = notice.kind === 'objective_done' || (notice.kind === 'contract_ended' && !notice.title);
+  const untitled = notice.kind === 'objective_done' || notice.kind === 'part_delivered' || (notice.kind === 'contract_ended' && !notice.title);
   if (untitled && !contracts[notice.mission]) return;
   // A made-up notice from mock data, still on its way when the player switched to the game.
   if (contractsSaved && notice.mission.startsWith('mock-')) return;
@@ -1327,8 +1327,11 @@ function noteContract(notice) {
   c.at = Math.max(c.at, at);
   if (notice.kind === 'contract_accepted') {
     c.title = notice.title;
-    if (c.ended && c.ended.at < at) c.ended = null; // Taken again.
-    c.accepted = Math.max(c.accepted, at);
+    // Comes again at each login for a contract that is still active: it keeps the time it was taken.
+    if (c.ended && c.ended.at < at) {
+      c.ended = null; // Taken again.
+      c.accepted = at;
+    }
   } else if (notice.kind === 'contract_ended') {
     if (!c.title) c.title = notice.title;
     if (!c.ended || c.ended.at < at) c.ended = { outcome: notice.outcome, at };
@@ -1344,6 +1347,8 @@ function noteContract(notice) {
     } else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
   } else if (notice.kind === 'objective_done') {
     finishObjective(c, notice.objective, at);
+  } else if (notice.kind === 'part_delivered') {
+    c.parts = { ...c.parts, [notice.objective]: Math.max(c.parts?.[notice.objective] ?? 0, at) };
   }
   saveContracts();
 }
@@ -1399,7 +1404,24 @@ function finishObjective(c, objective, at) {
   if (key) delete c.objectives[key];
   c.objectives[objective] = { text: known?.text ?? what, state: 'complete', at, first: known?.first ?? at };
 }
-// A new game session lists the contracts it still has. One from an earlier session that is not on
+// Deliveries to a drop-off since its amount was last told (c.parts: when, by the game's objective id).
+// The game's message has no amount, so the deck can only say that the amount shown is out of date.
+const TOLD_LAG_MS = 2000; // The telemetry tells of the same delivery a little apart.
+function partsOf(c) {
+  const stale = new Set();
+  let unknown = false;
+  for (const [objective, at] of Object.entries(c.parts ?? {})) {
+    if (!Number.isFinite(at)) continue;
+    const own = c.objectives[objective];
+    const told = own ? [] : Object.entries(c.objectives).filter(([key, o]) => key.startsWith(TOLD) && o.state === 'active' && parseDelivery(o.text));
+    const [key, o] = own ? [objective, own] : told.length === 1 ? told[0] : [];
+    // Two drop-offs told of, and no way to say which: nothing is missing if one was told of just now.
+    if (!o) unknown ||= !told.some(([, t]) => at <= t.at + TOLD_LAG_MS);
+    else if (o.state === 'active' && at > o.at + TOLD_LAG_MS) stale.add(key);
+  }
+  return { stale, unknown };
+}
+// Each login lists the contracts the game still has, or none. One from an earlier session that is not on
 // the list was dropped by the game (abandoned, expired, lost with the server) without a notice.
 function noteActiveContracts(notice) {
   const { since, missions } = notice;
@@ -1778,8 +1800,10 @@ function drawContractList(list, listed) {
       saveContracts();
     });
     const objectives = Object.entries(c.objectives).sort(([, a], [, b]) => a.first - b.first);
+    const parts = c.ended ? { stale: new Set(), unknown: false } : partsOf(c);
+    if (parts.unknown) element('p', item, 'Partly delivered. Track it in the mobiGlas to see how much.');
     if (objectives.length === 0) {
-      element('p', item, 'No objectives announced yet.');
+      if (!parts.unknown) element('p', item, 'No objectives announced yet.');
       if (cargo) drawContractCargo(id, c, item, null);
       continue;
     }
@@ -1789,6 +1813,11 @@ function drawContractList(list, listed) {
       step.dataset.state = o.state;
       step.dataset.text = o.text;
       const current = id === trackedContract && key === trackedObjective;
+      if (parts.stale.has(key)) {
+        const tag = element('span', step, 'More delivered since');
+        tag.className = 'tag';
+        tag.title = 'The game told of a delivery, but not how much. Track the contract in the mobiGlas to see it.';
+      }
       if (current) step.dataset.current = '';
       const word = current ? 'Current' : OBJECTIVE_WORDS[o.state];
       if (word) {

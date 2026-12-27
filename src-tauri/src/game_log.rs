@@ -9,11 +9,12 @@
 //! them and the notices then simply stop. The file is only read, a few kilobytes a second, never
 //! held open between reads. Only these notices leave this module: nothing else in the log (the
 //! player's own handle and account id, server addresses, voice channels) is kept or sent to the
-//! window. For contracts, two more kinds of line give only a mission id each: the game's own
-//! "MissionEnded" message (a contract can end with no HUD notice, abandoned or expired), and the
-//! objective markers a new session makes for each contract still active (see [`CARRIED_WINDOW_MS`]).
+//! window. For contracts, a few more kinds of line give only ids and states: the game's own
+//! "MissionEnded" and "EndMission" lines (a contract can end with no HUD notice, abandoned or
+//! expired), its objective updates, and the objective markers each login makes for every contract
+//! still active (see [`Login`]).
 //!
-//! The player's account id is held here only to tell their ships from others'.
+//! The player's account id is held here only to tell their ships and contracts from others'.
 //!
 //! Other players' names do leave it, in crime notices and as a ship's killer: the incident log
 //! exists to say who did what. [`Stamped::for_recording`] takes them out of recordings.
@@ -41,12 +42,11 @@ pub enum Notice {
     /// "Contract Accepted: <title>". `mission` is the game's id of this accepted contract.
     ContractAccepted { mission: String, title: String },
     /// "Contract Complete", "Contract Failed" or "Contract Withdrawn: <title>". Also from the game's
-    /// "MissionEnded" message, which has no title (`title` is empty) but comes for every contract,
-    /// abandoned or expired ones too.
+    /// "MissionEnded" message and from its "EndMission" line for an abandoned contract, which have
+    /// no title (`title` is empty) but between them come for every contract.
     ContractEnded { mission: String, title: String, outcome: Outcome },
-    /// The contracts still active at the start of a game session: those the game made an objective
-    /// marker for within [`CARRIED_WINDOW_MS`] of its first one (`since`). A contract from before
-    /// `since` that is not here is gone from the game, though no notice said so.
+    /// The contracts still active after a login that began at `since`; none if the list is empty. A
+    /// contract from before `since` that is not here is gone from the game, though no notice said so.
     ContractsActive { since: i64, missions: Vec<String> },
     /// "New Objective", "Objective Complete" or "Objective Withdrawn: <text>". A new objective comes
     /// again with the same id when its progress changes ("Deliver 32/596 SCU of Waste to …").
@@ -59,6 +59,9 @@ pub enum Notice {
     /// An objective is done, from the game's "ObjectiveUpserted" message. It has no text, but comes
     /// for every contract, tracked or not. Its ids say what it was: `pickup_…` or `dropoff_…`.
     ObjectiveDone { mission: String, objective: String },
+    /// Some of a drop-off's cargo was delivered, from the same message. It gives no amount: some
+    /// elevators send one a box, others one a batch.
+    PartDelivered { mission: String, objective: String },
     /// The game's version and build, from the head of its log ("FileVersion: 5.0.205.33738" and
     /// "Build(13468618)"), for incident reports.
     GameVersion { version: String, build: Option<String> },
@@ -198,6 +201,11 @@ const RESTRICTED: &str = "Restricted Area";
 /// `<MissionEnded> Received MissionEnded push message for: mission_id <id> - mission_state
 /// MISSION_STATE_COMPLETED`.
 const MISSION_ENDED: &str = "<MissionEnded> ";
+/// `<EndMission> Ending mission for player. MissionId[<id>] Player[…] PlayerId[<id>]
+/// CompletionType[Abandon] Reason[Player left] …`: the player abandoned a contract. Mostly the only
+/// line about it: in the author's logs "MissionEnded" came with 1 in 34 of them.
+const END_MISSION: &str = "<EndMission> ";
+const LEFT_CONTRACT: &str = "CompletionType[Abandon] Reason[Player left]";
 /// `<ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id <id> - objective_id
 /// pickup_<id>_0 - state MISSION_OBJECTIVE_STATE_COMPLETED - created 0 …`. Also sent, in another
 /// state, for each step of progress, but without an amount.
@@ -205,10 +213,26 @@ const OBJECTIVE_UPSERTED: &str = "<ObjectiveUpserted> ";
 /// `<CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [<id>], …,
 /// contractDefinitionId[<id>], …`. The rest of the line (such as the marker's position) is not read.
 const MARKER: &str = "<CLocalMissionPhaseMarker::CreateMarker> ";
-/// A new session makes the markers of every contract still active within about two minutes of
-/// login, all within a second or two of each other (the author's logs, 2025-12 to 2026-12). Markers in
-/// the three minutes from the first one count as that list.
-pub const CARRIED_WINDOW_MS: i64 = 3 * 60 * 1000;
+/// `<Join PU> address[…] …`: a login to the persistent universe begins. One log can hold several.
+const JOIN: &str = "<Join PU>";
+/// `<ContextEstablisherTaskFinished> … taskname="InGame" … gamerules="SC_Default" …`: the player is
+/// in the game. The front end has the same line with `SC_Frontend`.
+const TASK_FINISHED: &str = "<ContextEstablisherTaskFinished>";
+const IN_GAME: &str = "taskname=\"InGame\"";
+const PU_RULES: &str = "gamerules=\"SC_Default\"";
+/// How long after the player is in the game a contract still counts as announced by the login. In
+/// the author's logs (2025-12 to 2026-12) they came from 34 s before to 5 s after.
+const LOGIN_SETTLE_MS: i64 = 30 * 1000;
+
+/// A login under way. The game announces every contract that is still active again, with objective
+/// markers and "Contract Accepted", while it loads or just after. No announcement: it is gone. A
+/// login that never reaches the game (a crash while loading) gives no list.
+struct Login {
+    since: i64,
+    in_game: Option<i64>,
+    missions: Vec<String>,
+}
+
 const IMPOUND: &str = "Restricted Area - Vehicles Will Be Impounded";
 
 /// Turns log lines into notices.
@@ -225,10 +249,8 @@ pub struct Parser {
     me: Option<String>,
     /// From the log's head, until its version line comes.
     build: Option<String>,
-    /// The contracts with markers since the first marker of this log, until the window closes.
-    carried: Option<(i64, Vec<String>)>,
-    /// This log's list of active contracts has been sent.
-    carried_sent: bool,
+    /// The login under way, until its list of active contracts is sent.
+    login: Option<Login>,
     /// The contracts whose definition has been sent: a contract has many markers.
     kinds_sent: HashSet<String>,
     /// A notice found while reading a line that brought its own.
@@ -237,11 +259,12 @@ pub struct Parser {
 
 impl Parser {
     pub fn line(&mut self, line: &str) -> Option<Notice> {
-        self.close_carried(line_time(line));
-        if let Some(notice) = self.other_line(line) {
-            return Some(notice);
+        self.follow_login(line);
+        let notice = self.other_line(line).or_else(|| self.notification(line));
+        if let Some(Notice::ContractAccepted { mission, .. }) = &notice {
+            self.still_active(mission);
         }
-        self.notification(line)
+        notice
     }
 
     /// A notice that came with the last line, before that line's own: take it first.
@@ -249,13 +272,29 @@ impl Parser {
         self.pending.take()
     }
 
-    /// Ends the list of active contracts once a line comes after its window.
-    fn close_carried(&mut self, at: Option<i64>) {
-        let Some(at) = at else { return };
-        if self.carried.as_ref().is_some_and(|(since, _)| at > since + CARRIED_WINDOW_MS) {
-            let (since, missions) = self.carried.take().unwrap_or_default();
-            self.carried_sent = true;
-            self.pending = Some(Notice::ContractsActive { since, missions });
+    /// Starts a list of active contracts at each login, and sends it, empty or not, once the player
+    /// has been in the game for [`LOGIN_SETTLE_MS`].
+    fn follow_login(&mut self, line: &str) {
+        let Some(at) = line_time(line) else { return };
+        if line.contains(JOIN) {
+            self.login = Some(Login { since: at, in_game: None, missions: Vec::new() });
+            return;
+        }
+        let Some(login) = self.login.as_mut() else { return };
+        match login.in_game {
+            None if line.contains(TASK_FINISHED) && line.contains(IN_GAME) && line.contains(PU_RULES) => login.in_game = Some(at),
+            Some(in_game) if at > in_game + LOGIN_SETTLE_MS => {
+                self.pending = self.login.take().map(|l| Notice::ContractsActive { since: l.since, missions: l.missions });
+            }
+            _ => {}
+        }
+    }
+
+    fn still_active(&mut self, mission: &str) {
+        if let Some(login) = self.login.as_mut() {
+            if !login.missions.iter().any(|m| m == mission) {
+                login.missions.push(mission.to_owned());
+            }
         }
     }
 
@@ -286,24 +325,32 @@ impl Parser {
             return self.vehicle(line);
         }
         if line.contains(MARKER) {
-            let (Some(at), Some(id)) = (line_time(line), bracket_after(line, "missionId [")) else { return None };
-            if !self.carried_sent && valid_mission(id) {
-                let (_, missions) = self.carried.get_or_insert_with(|| (at, Vec::new()));
-                if !missions.iter().any(|m| m == id) {
-                    missions.push(id.to_owned());
-                }
-            }
+            let id = bracket_after(line, "missionId [").filter(|id| valid_mission(id))?;
+            self.still_active(id);
             let definition = bracket_after(line, "contractDefinitionId[").filter(|d| valid_mission(d))?;
-            return (valid_mission(id) && self.kinds_sent.insert(id.to_owned()))
+            return self
+                .kinds_sent
+                .insert(id.to_owned())
                 .then(|| Notice::ContractKind { mission: id.to_owned(), definition: definition.to_owned() });
         }
         if line.contains(OBJECTIVE_UPSERTED) {
-            if word_after(line, " state ")? != "MISSION_OBJECTIVE_STATE_COMPLETED" {
+            let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?.to_owned();
+            let objective = word_after(line, "objective_id ").filter(|id| !id.is_empty())?.to_owned();
+            return match word_after(line, " state ")? {
+                "MISSION_OBJECTIVE_STATE_COMPLETED" => Some(Notice::ObjectiveDone { mission, objective }),
+                "MISSION_OBJECTIVE_STATE_INPROGRESS" if objective.starts_with("dropoff_") => {
+                    Some(Notice::PartDelivered { mission, objective })
+                }
+                _ => None,
+            };
+        }
+        if line.contains(END_MISSION) && line.contains(LEFT_CONTRACT) {
+            // Someone else leaving a shared contract does not end it for the player.
+            if bracket_after(line, "PlayerId[")? != self.me.as_deref()? {
                 return None;
             }
-            let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?;
-            let objective = word_after(line, "objective_id ").filter(|id| !id.is_empty())?;
-            return Some(Notice::ObjectiveDone { mission: mission.to_owned(), objective: objective.to_owned() });
+            let mission = bracket_after(line, "MissionId[").filter(|id| valid_mission(id))?;
+            return Some(Notice::ContractEnded { mission: mission.to_owned(), title: String::new(), outcome: Outcome::Abandoned });
         }
         if line.contains(MISSION_ENDED) {
             let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?;
@@ -734,6 +781,37 @@ mod tests {
         format!("<2026-12-22T{time}Z> [Notice] <CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [{id}], generator name [RedWind_Hauling], contract [X], contractDefinitionId[abc], objectiveId [pickup_1], markerEntityId [7630], zoneHostId [1], position [x: -1.0, y: 2.0, z: -3.0] [Team_MissionFeatures][Missions]")
     }
 
+    fn join(time: &str) -> String {
+        format!("<2026-12-22T{time}Z> [Notice] <Join PU> address[192.0.2.1] port[64376] shard[pub_x] locationId[1] [Team_GameServices][GIM][Matchmaking]")
+    }
+    fn in_game(time: &str, rules: &str) -> String {
+        format!(r#"<2026-12-22T{time}Z> [Notice] <ContextEstablisherTaskFinished> establisher="CReplicationModel" message="CET completed" taskname="InGame" state=eCVS_InGame(17) status="Finished" runningTime=0.000013 numRuns=1 map="megamap" gamerules="{rules}" sessionId="x" [Team_Network]"#)
+    }
+
+    #[test]
+    fn an_abandoned_contract_ends_without_the_games_end_message() {
+        let left = |player: &str, how: &str| format!("<2026-12-22T14:00:00.000Z> [Notice] <EndMission> Ending mission for player. MissionId[aaaa-1] Player[NAME] PlayerId[{player}] {how} [Team_MissionFeatures][Missions]");
+        let mut parser = Parser { me: Some("100".into()), ..Parser::default() };
+        assert_eq!(parser.line(&left("100", LEFT_CONTRACT)), Some(Notice::ContractEnded {
+            mission: "aaaa-1".into(),
+            title: String::new(),
+            outcome: Outcome::Abandoned,
+        }));
+        assert_eq!(parser.line(&left("200", LEFT_CONTRACT)), None); // Someone else left it.
+        // "MissionEnded" tells of every other end.
+        assert_eq!(parser.line(&left("100", "CompletionType[Complete] Reason[Mission Ended]")), None);
+    }
+
+    #[test]
+    fn a_contract_announced_only_by_its_notice_is_still_active() {
+        let mut parser = Parser::default();
+        parser.line(&join("14:01:00.000"));
+        parser.line(&in_game("14:01:30.000", "SC_Default"));
+        parser.line(r#"<2026-12-22T14:01:31.000Z> [Notice] <SHUDEvent_OnNotification> Added notification "Contract Accepted:  A title: " [6] to queue. New queue size: 1, MissionId: [aaaa-1], ObjectiveId: [] [Missions]"#);
+        parser.line("<2026-12-22T14:02:01.000Z> anything");
+        assert!(matches!(parser.take_pending(), Some(Notice::ContractsActive { missions, .. }) if missions == ["aaaa-1"]));
+    }
+
     #[test]
     fn reads_contract_ends_and_the_contracts_a_session_carries() {
         let mut parser = Parser::default();
@@ -744,15 +822,28 @@ mod tests {
         }));
         assert_eq!(parser.line("<2026-12-22T14:00:00.000Z> [Notice] <MissionEnded> Received MissionEnded push message for: mission_id 00000000-0000 - mission_state MISSION_STATE_COMPLETED"), None);
         let mut sent = Vec::new();
-        let first = line_time(&marker("14:01:40.000", "a")).unwrap();
+        let time = |t: &str| line_time(&marker(t, "a")).unwrap();
         for line in [
+            join("14:01:00.000"),
+            in_game("14:01:01.000", "SC_Frontend"), // Not the game itself.
             marker("14:01:40.000", "aaaa-1"),
-            marker("14:01:40.500", "bbbb-2"),
             marker("14:01:40.600", "aaaa-1"),
-            marker("14:04:00.000", "cccc-3"),
-            ENDED_PUSH.replace("14:00:00", "14:04:41"), // After the window: it closes the list first.
-            marker("14:30:00.000", "dddd-4"),           // Later markers make no second list.
+            in_game("14:01:50.000", "SC_Default"),
+            marker("14:01:52.000", "bbbb-2"),
+            ENDED_PUSH.replace("14:00:00", "14:02:21"), // After the login settled: the list comes first.
+            marker("14:30:00.000", "dddd-4"),           // Taken later: no list.
             ENDED_PUSH.replace("14:00:00", "14:40:00"),
+            // Back to the menu and in again, with nothing left.
+            join("15:00:00.000"),
+            in_game("15:00:40.000", "SC_Default"),
+            ENDED_PUSH.replace("14:00:00", "15:01:11"),
+            // A login that never gets there, then one that does.
+            join("16:00:00.000"),
+            ENDED_PUSH.replace("14:00:00", "16:10:00"),
+            join("16:20:00.000"),
+            marker("16:20:20.000", "dddd-4"),
+            in_game("16:20:40.000", "SC_Default"),
+            ENDED_PUSH.replace("14:00:00", "16:21:11"),
         ] {
             let own = parser.line(&line);
             sent.extend(parser.take_pending().into_iter().chain(own));
@@ -760,10 +851,14 @@ mod tests {
         // Each contract's definition once, however many markers it has.
         let (kinds, sent): (Vec<_>, Vec<_>) = sent.into_iter().partition(|n| matches!(n, Notice::ContractKind { .. }));
         let kind = |id: &str| Notice::ContractKind { mission: id.into(), definition: "abc".into() };
-        assert_eq!(kinds, ["aaaa-1", "bbbb-2", "cccc-3", "dddd-4"].map(kind));
-        assert_eq!(sent[0], Notice::ContractsActive { since: first, missions: vec!["aaaa-1".into(), "bbbb-2".into(), "cccc-3".into()] });
+        assert_eq!(kinds, ["aaaa-1", "bbbb-2", "dddd-4"].map(kind));
+        assert_eq!(sent[0], Notice::ContractsActive { since: time("14:01:00.000"), missions: vec!["aaaa-1".into(), "bbbb-2".into()] });
         assert!(matches!(sent[1], Notice::ContractEnded { outcome: Outcome::Abandoned, .. }));
-        assert_eq!(sent.len(), 3);
+        let lists: Vec<_> = sent.iter().filter(|n| matches!(n, Notice::ContractsActive { .. })).skip(1).collect();
+        assert_eq!(lists, [
+            &Notice::ContractsActive { since: time("15:00:00.000"), missions: vec![] },
+            &Notice::ContractsActive { since: time("16:20:00.000"), missions: vec!["dddd-4".into()] },
+        ]);
         assert!(sent.iter().all(Notice::lasts));
         let json = serde_json::to_string(&sent[0]).unwrap();
         assert!(json.starts_with(r#"{"kind":"contracts_active","since":"#), "{json}");
@@ -776,6 +871,10 @@ mod tests {
         assert!(done.lasts());
         assert_eq!(Parser::default().line(&line("COMPLETED")), Some(done));
         assert_eq!(Parser::default().line(&line("INPROGRESS")), None);
+        assert_eq!(Parser::default().line(&line("INPROGRESS").replace("pickup_", "dropoff_")), Some(Notice::PartDelivered {
+            mission: "0866705c-b720".into(),
+            objective: "dropoff_f74ba760_0".into(),
+        }));
     }
 
     #[test]
