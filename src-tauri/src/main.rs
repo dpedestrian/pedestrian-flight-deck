@@ -12,6 +12,7 @@ mod report;
 mod session;
 mod summary;
 mod user_art;
+mod web;
 
 use std::io::Write;
 use std::sync::Arc;

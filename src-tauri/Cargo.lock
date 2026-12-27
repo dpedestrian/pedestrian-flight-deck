@@ -2212,6 +2212,7 @@ name = "pedestrian-flight-deck"
 version = "0.2.2"
 dependencies = [
  "prost",
+ "rustls",
  "sc-telemetry-client",
  "sc-telemetry-mock",
  "sc-telemetry-proto",

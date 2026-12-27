@@ -1,7 +1,7 @@
 //! Looks up a ship's cargo grids on FleetYards.net, for the cargo planner's fit estimate.
 //!
 //! Off by default: the deck calls this only when the player turned on the FleetYards lookup in
-//! Settings. It is the deck's only connection beyond this PC. It sends a ship's class name and, if
+//! Settings. It sends a ship's class name and, if
 //! that does not find the ship, up to three words of its name as a search, never anything about
 //! the player, to one fixed host, and keeps only the holds.
 //!
@@ -9,11 +9,12 @@
 //! lookup is an opt-in exception. The API is public but undocumented, so a change on their side
 //! makes the lookup fail with a message, and the planner falls back to boxes and totals.
 
-use std::io::Read;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::web;
 
 const API: &str = "https://api.fleetyards.net/v1/models";
 const USER_AGENT: &str = concat!("PedestrianFlightDeck/", env!("CARGO_PKG_VERSION"), " (cargo planner)");
@@ -130,10 +131,7 @@ fn valid_class(class_name: &str) -> bool {
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
-    let mut response = agent.get(url).header("User-Agent", USER_AGENT).call().map_err(|e| e.to_string())?;
-    let mut body = Vec::new();
-    response.body_mut().as_reader().take(MAX_BYTES).read_to_end(&mut body).map_err(|e| e.to_string())?;
-    Ok(body)
+    web::get(agent, url, USER_AGENT, MAX_BYTES)
 }
 
 /// FleetYards' ids, fetched once a run (about 5 KB).
@@ -165,25 +163,12 @@ fn pick(items: Vec<Model>, wanted: &str, display_name: &str) -> Option<Model> {
     (by_name.len() == 1).then(|| by_name.remove(0))
 }
 
-/// An agent that talks only to the host it is given: HTTPS only, no redirects (a redirect could send
-/// the request to another host), and no proxy picked up from the environment (`HTTPS_PROXY` and
-/// the like), so the request goes straight to FleetYards.
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .https_only(true)
-        .max_redirects(0)
-        .proxy(None)
-        .build()
-        .into()
-}
-
 /// The cargo grids of the ship with this class name. Blocking: run it off the async runtime.
 pub fn lookup(class_name: &str, display_name: &str, manufacturer: &str) -> Result<ShipCargo, String> {
     if !valid_class(class_name) {
         return Err("Not a ship's class name".into());
     }
-    let agent = agent();
+    let agent = web::agent(TIMEOUT);
     let wanted = class_name.to_ascii_lowercase();
     let guess = guessed_slug(class_name);
     if slugs(&agent)?.contains(&guess) {
