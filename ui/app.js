@@ -630,7 +630,7 @@ const THEMES = ['blue', 'yellow', 'green', 'amber', 'teal', 'contrast', 'dark', 
 const ALERT_COLOURS = ['standard', 'redgreen', 'blueyellow'];
 const MAKER_THEMES = { ANVL: 'green', DRAK: 'amber', MISC: 'yellow', ARGO: 'yellow', AEGS: 'teal', RSI: 'blue', ORIG: 'blue', CRUS: 'blue' };
 const SETTING_DEFAULTS = {
-  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, releaseCheck: false, speedUnit: 'ms',
+  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, wiki: false, releaseCheck: false, speedUnit: 'ms',
   theme: 'blue', alertColours: 'standard', themeFollowsShip: false, themeKeepsShip: false, tintOwnBackgrounds: false,
 };
 const SETTING_CHOICES = { speedUnit: Object.keys(SPEED_UNITS), theme: THEMES, alertColours: ALERT_COLOURS };
@@ -1587,6 +1587,7 @@ function saveContracts() {
     const now = Date.now();
     for (const [id, c] of Object.entries(contracts)) {
       if (markedPlaces[id]) c.places = { ...c.places, ...markedPlaces[id] };
+      if (contractKinds[id]) c.definition = contractKinds[id];
       // A drop-off the game names tells the name of its place.
       for (const [key, o] of Object.entries(c.objectives)) learnPlace(c.places?.[key], parseDelivery(o.text)?.to, false);
       if (c.ended ? now - c.ended.at >= ENDED_KEEP_MS : now - c.at >= STALE_MS) delete contracts[id];
@@ -1614,6 +1615,11 @@ function findTracked(f) {
       ?? (fit.some(([, c]) => has(c)) ? null : only(fit.filter(([, c]) => !Object.values(c.objectives).some((o) => parseDelivery(o.text))))) : null);
     if (match) {
       id = match[0];
+      // The telemetry names the company of the tracked contract, with or without the wiki.
+      if (mission(f).giver && match[1].giver !== mission(f).giver) {
+        match[1].giver = mission(f).giver;
+        saveContracts();
+      }
       if (text) rememberObjective(id, text);
       objective = Object.entries(match[1].objectives).find(([, o]) => o.text === text)?.[0] ?? null;
     }
@@ -1647,6 +1653,71 @@ let shipCargo = readObject(SHIP_CARGO_KEY); // class name -> { at, data } or { a
 let planShip = localStorage.getItem(PLAN_SHIP_KEY);
 let currentShip = null; // { cls, name, manufacturer } of the ship in the newest frame
 let lookingUp = null;
+
+// ---- Star Citizen Wiki lookup (Settings, off by default): who a contract is for, its reputation, what
+// to bring, its largest box, and which stations have a freight elevator or loading dock. Kept until the
+// wiki has a new game version, which is asked at most once a day. Only for the player's own contracts,
+// never for mock data or a replay.
+const WIKI_KEY = 'wiki';
+const WIKI_FORMAT = 2; // Raised when the deck asks for more: answers kept in an older format are asked for again.
+const WIKI_CHECK_MS = 24 * 60 * 60 * 1000;
+const WIKI_RETRY_MS = 60 * 60 * 1000;
+const WIKI_PAUSE_MS = 1100; // The wiki allows 60 requests a minute.
+const WIKI_CONTRACTS_MAX = 300;
+let wiki = (() => {
+  const saved = readObject(WIKI_KEY);
+  const good = saved.format === WIKI_FORMAT && typeof saved.version === 'string' && Number.isFinite(saved.at) && Array.isArray(saved.places)
+    && saved.places.every((p) => typeof p?.name === 'string') && saved.contracts && typeof saved.contracts === 'object';
+  return good ? saved : { format: WIKI_FORMAT, version: null, at: 0, places: [], contracts: {} };
+})();
+let wikiBusy = false;
+let wikiTried = 0; // When it last failed: tried again after an hour, or when the setting is turned on.
+const wikiOn = () => settings.wiki && contractsSaved;
+const wikiContract = (c) => (wikiOn() && c.definition ? wiki.contracts[c.definition] ?? null : null);
+/** The active contracts that the wiki has not been asked about. */
+const wikiMissing = () => listedContracts().map(([, c]) => c).filter((c) => !c.ended && c.definition && c.title && !(c.definition in wiki.contracts));
+
+async function askWiki() {
+  if (!wikiOn() || wikiBusy || Date.now() - wikiTried < WIKI_RETRY_MS) return;
+  const active = listedContracts().some(([, c]) => !c.ended);
+  if (!active || (Date.now() - wiki.at < WIKI_CHECK_MS && wikiMissing().length === 0)) return;
+  wikiBusy = true;
+  drawWikiNote();
+  const keep = () => store(WIKI_KEY, JSON.stringify(wiki));
+  try {
+    if (Date.now() - wiki.at >= WIKI_CHECK_MS) {
+      const version = await invoke('wiki_version');
+      if (version !== wiki.version) wiki = { format: WIKI_FORMAT, version, at: Date.now(), places: await invoke('wiki_places'), contracts: {} };
+      else wiki.at = Date.now();
+      keep();
+      drawContracts();
+    }
+    for (let next = wikiMissing()[0]; next && wikiOn(); next = wikiMissing()[0]) {
+      wiki.contracts[next.definition] = await invoke('wiki_contract', { definition: next.definition, title: next.title });
+      const all = Object.entries(wiki.contracts);
+      if (all.length > WIKI_CONTRACTS_MAX) wiki.contracts = Object.fromEntries(all.slice(-WIKI_CONTRACTS_MAX));
+      keep();
+      drawContracts();
+      await new Promise((done) => { setTimeout(done, WIKI_PAUSE_MS); });
+    }
+  } catch (error) {
+    wikiTried = Date.now();
+    console.error('Wiki lookup failed', error);
+  }
+  wikiBusy = false;
+  drawWikiNote();
+}
+/** The line at the window's foot: where the details come from, or why there are none. */
+function drawWikiNote() {
+  const note = $('contracts-source');
+  setHidden(note, !contractsSaved);
+  const version = wiki.version?.split('-')[0];
+  setText(note, !settings.wiki ? 'For each contract\'s company, reputation and station facilities, turn on the Star Citizen Wiki lookup in Settings › General.'
+    : wikiBusy && !version ? 'Asking the Star Citizen Wiki…'
+    : wikiTried ? `The Star Citizen Wiki could not be reached at ${clock.format(wikiTried)}. The deck tries again after an hour.${version ? ` Details shown are for game version ${version}.` : ''}`
+    : version ? `Company, reputation and facilities: Star Citizen Wiki (api.star-citizen.wiki), for game version ${version}. Facilities are listed for trading.`
+    : '');
+}
 
 function noteShip(frame, waiting) {
   const ship = waiting ? null : frame.ship;
@@ -1687,7 +1758,8 @@ const isCargoContract = (c) => /cargo|haul|shipment|freight/i.test(c.title)
 function cargoOf(id, c) {
   const titled = boxLimitFromTitle(c.title);
   const chosen = LIMITS.includes(c.cargo?.limit) ? c.cargo.limit : null;
-  const limit = chosen ?? titled?.limit ?? null;
+  const listed = wikiContract(c)?.max_box ?? null;
+  const limit = chosen ?? (LIMITS.includes(listed) ? listed : null) ?? titled?.limit ?? null;
   const known = Object.values(c.objectives).some((o) => parseDelivery(o.text));
   let loads = Object.values(c.objectives).filter((o) => o.state === 'active').map((o) => parseDelivery(o.text)).filter((d) => d?.left > 0);
   let source = 'game';
@@ -1698,7 +1770,7 @@ function cargoOf(id, c) {
   }
   return {
     limit, source, loads, known,
-    why: chosen ? 'chosen by you' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
+    why: chosen ? 'Chosen by you' : LIMITS.includes(listed) ? 'From the Star Citizen Wiki' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
     boxes: limit ? loads.map((l) => splitBoxes(l.left, limit)) : [],
   };
 }
@@ -1880,6 +1952,8 @@ function drawContracts() {
   setHidden($('contracts-clear'), active === listed.length);
   if (listed.length === 0 && $('contracts-dialog').open) $('contracts-dialog').close();
   drawPlan();
+  drawWikiNote();
+  askWiki();
 }
 // The rows opened for their details, and whether the finished contracts are unfolded. Not saved.
 const openContracts = new Set();
@@ -2008,6 +2082,24 @@ function drawTypedScu(id, info, parent) {
   if (info.source !== 'you') line.append(' SCU');
 }
 
+function drawFacilities(node, place) {
+  const found = facilitiesOf(place, wiki.places);
+  const chips = element('span', node);
+  chips.className = 'chips';
+  if (!found) {
+    element('small', chips, 'Facilities not known');
+    return;
+  }
+  const chip = (text, level = '') => {
+    const made = element('small', chips, text);
+    made.className = 'chip';
+    setData(made, 'level', level);
+    made.title = `Star Citizen Wiki, listed for trading${found.of ? ` in ${found.of}` : ''}.`;
+  };
+  chip(found.elevator ? 'Elevator' : 'No elevator listed', found.elevator ? '' : 'warning');
+  chip(found.dock ? 'Loading dock' : 'No loading dock listed', found.dock ? '' : 'warning');
+}
+
 function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
   const more = element('div', item);
   more.className = 'more';
@@ -2030,6 +2122,7 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
       place.title = 'The deck has not seen the game name this place. It learns it when you finish the pickup there.';
     } else if (stop.place.near) place.title = 'Where you were when you finished a pickup here. The game has not named the place itself.';
     if (stop.place?.where) element('small', place, stop.place.where);
+    if (wikiOn() && wiki.places.length && stop.place && !c.ended) drawFacilities(node, stop.place);
     if (!stop.load) return;
     const load = element('span', node, `${stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity}`);
     load.className = 'load';
@@ -2052,6 +2145,19 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
   }
   if (parts.unknown) element('p', more, 'Partly delivered. Track it in the mobiGlas to see how much.').className = 'quiet';
 
+  const known = wikiContract(c);
+  const giver = known?.giver || c.giver;
+  if (known || giver) {
+    const facts = element('p', more);
+    facts.className = 'facts';
+    const fact = (label, value) => element('b', element('span', facts, `${label} `), value);
+    if (giver) fact('For', giver);
+    if (known?.reputation?.length) fact('Reputation', known.reputation.map(reputationText).join(', '));
+    if (known?.tractor_beam) fact('Bring a', 'handheld tractor beam');
+    if (known?.illegal) element('b', facts, 'Illegal').dataset.level = 'warning';
+    if (known?.by_title) facts.title = 'The wiki does not list this very contract. This is what all its contracts with this title have in common.';
+    if (facts.children.length === 0) facts.remove();
+  }
   const foot = element('div', more);
   foot.className = 'foot';
   if (cargo) {
@@ -3016,13 +3122,17 @@ function dailyReleaseCheck() {
 }
 $('release-check').addEventListener('click', checkForRelease);
 const SETTING_BOXES = {
-  'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards',
+  'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards', 'wiki-lookup': 'wiki',
   'release-daily': 'releaseCheck', 'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
 };
 for (const [id, key] of Object.entries(SETTING_BOXES)) {
   $(id).addEventListener('change', () => {
     setSetting(key, $(id).checked);
     if (key === 'fleetyards') drawContracts();
+    if (key === 'wiki') {
+      wikiTried = 0;
+      drawContracts();
+    }
     if (key === 'releaseCheck') dailyReleaseCheck();
     if (['themeFollowsShip', 'themeKeepsShip', 'tintOwnBackgrounds'].includes(key)) applyColours();
     if (key === 'themeFollowsShip') $('theme-keep').disabled = !settings.themeFollowsShip;

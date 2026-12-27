@@ -98,6 +98,33 @@ function contractStops(c, learned = []) {
   return { pickups, drops, others };
 }
 
+/** Spellings that differ between the game's log and the wiki. */
+const plainName = (name) => name.toLowerCase().replace(/\bcentre\b/g, 'center').trim();
+/**
+ * What the wiki lists for a stop's place: { elevator, dock, of }, or null if it lists nothing or two
+ * places of that name differ. A spaceport is listed under its city (`of`, else null), which
+ * KNOWN_PLACES names first in `where`.
+ */
+function facilitiesOf(place, listed) {
+  if (!place || place.near) return null;
+  const find = (name) => {
+    const found = listed.filter((p) => plainName(p.name) === plainName(name));
+    const same = found.every((p) => p.elevator === found[0].elevator && p.dock === found[0].dock);
+    return found.length && same ? found[0] : null;
+  };
+  const own = find(place.name);
+  if (own) return { elevator: own.elevator, dock: own.dock, of: null };
+  const city = /Spaceport$/.test(place.name) ? place.where.split(',')[0] : '';
+  const by = city ? find(city) : null;
+  return by && { elevator: by.elevator, dock: by.dock, of: city };
+}
+
+/** "+1,000 Hauling", "+50 faction". */
+function reputationText({ scope, amount }) {
+  const what = scope === 'FactionReputation' ? 'faction' : scope.startsWith('MissionProviderReputation') ? 'with the giver' : scope.replace(/([a-z])([A-Z])/g, '$1 $2');
+  return `${amount > 0 ? '+' : ''}${amount.toLocaleString('en')} ${what}`;
+}
+
 /** "Checkmate", "Gaslight + Megumi Refueling", "3 drop-offs"; `none` if no place is known. */
 function placesText(stops, many, none) {
   const names = [...new Set(stops.map((s) => s.place?.name).filter(Boolean))];
@@ -108,5 +135,5 @@ function placesText(stops, many, none) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { KNOWN_PLACES, placeAt, splitPlace, contractStops, placesText };
+  module.exports = { KNOWN_PLACES, placeAt, splitPlace, contractStops, facilitiesOf, reputationText, placesText };
 }

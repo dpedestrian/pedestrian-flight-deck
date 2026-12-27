@@ -14,6 +14,7 @@ mod session;
 mod summary;
 mod user_art;
 mod web;
+mod wiki;
 
 use std::io::Write;
 use std::sync::Arc;
@@ -330,6 +331,29 @@ async fn open_art_folder(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("Could not open the folder: {e}"))
 }
 
+/// Runs a wiki lookup off the async runtime. The window asks only when the player turned them on.
+async fn wiki_lookup<T: Send + 'static>(ask: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(ask).await.map_err(|e| e.to_string())?
+}
+
+/// The game version the Star Citizen Wiki's data is for.
+#[tauri::command]
+async fn wiki_version() -> Result<String, String> {
+    wiki_lookup(wiki::version).await
+}
+
+/// Every place with a freight elevator or a loading dock, from the Star Citizen Wiki.
+#[tauri::command]
+async fn wiki_places() -> Result<Vec<wiki::Place>, String> {
+    wiki_lookup(wiki::places).await
+}
+
+/// What the Star Citizen Wiki says of a kind of contract; null if it does not have it.
+#[tauri::command]
+async fn wiki_contract(definition: String, title: String) -> Result<Option<wiki::Contract>, String> {
+    wiki_lookup(move || wiki::contract(&definition, &title)).await
+}
+
 /// A ship's cargo grids from FleetYards.net. The window asks only when the player turned the lookup on.
 #[tauri::command(rename_all = "snake_case")]
 async fn ship_cargo(class_name: String, name: String, manufacturer: String) -> Result<fleetyards::ShipCargo, String> {
@@ -445,6 +469,9 @@ fn main() {
             open_recordings_folder,
             save_incident_report,
             ship_cargo,
+            wiki_version,
+            wiki_places,
+            wiki_contract,
             read_user_art,
             read_art_file,
             open_art_folder

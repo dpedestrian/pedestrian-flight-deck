@@ -14,7 +14,7 @@ The deck warns you when it matters. Low fuel, low health and other critical read
 
 It also keeps track of your contracts and plans their cargo, shows hangar and refinery notices, and keeps an incident log of crimes against you and of ships lost and deaths, to help with bug reports. Buttons for common actions such as doors, lights, ATC and flight ready sit within reach, and each one acts only when you click it. You can record a session and look back over a summary afterwards, pick from colour themes (with alert colours for colour-blind players), or add your own ship and background art.
 
-Everything stays on your own PC. The deck connects only to the game running on the same machine. The exceptions are an optional FleetYards.net lookup of ship cargo grids and a check for a new version, which run only if you turn them on or ask (see [Privacy and data](#privacy-and-data)).
+Everything stays on your own PC. The deck connects only to the game running on the same machine. The exceptions are optional lookups of ship cargo grids on FleetYards.net and of contracts and stations on the Star Citizen Wiki, and a check for a new version, which run only if you turn them on or ask (see [Privacy and data](#privacy-and-data)).
 
 ### Limitations
 
@@ -45,7 +45,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Sound off, tones only, or spoken call-outs, with a volume control. Speech uses a voice installed in Windows.
 
 **Notices and records** (from the game's log)
-- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts.
+- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts. With the optional Star Citizen Wiki lookup, also the company, reputation and station facilities.
 - Hangar queue and hangar ready notices; finished refinery jobs.
 - Incident log: crimes against you, your ships destroyed or disabled, deaths, missile warnings and restricted areas. Copy or save an incident to attach to a bug report.
 - Session recording (the red dot on the Actions bar), with a summary of where you went and what happened (the film strip).
@@ -109,10 +109,10 @@ You can replace the deck's pictures of you and your ship, give each ship a pictu
 The deck does not read the game's memory or network traffic, does not change any game files, and does not extract anything from the game files.
 
 **What the deck stores, and where**
-- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), names the deck learned for cargo places, FleetYards grids if you use that lookup, your art (`art`) and your recordings (`recordings`).
+- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), names the deck learned for cargo places, FleetYards grids and Star Citizen Wiki answers if you use those lookups, your art (`art`) and your recordings (`recordings`).
 - `Documents\Pedestrian Flight Deck`: incident reports, only when you save one.
 
-Incidents are kept for 30 days, and you can delete any of them sooner in the Incidents window. A finished contract stays listed for an hour, and one with no news for three days is dropped. FleetYards grids are looked up again after a week. Recordings are kept until you delete them in the Recordings window. Your settings, chosen actions, the ships you have boarded, FleetYards grids and how your pictures are turned are kept until you change them or remove the app. "Reset settings" in Settings puts the settings back to their defaults.
+Incidents are kept for 30 days, and you can delete any of them sooner in the Incidents window. A finished contract stays listed for an hour, and one with no news for three days is dropped. FleetYards grids are looked up again after a week, and Star Citizen Wiki answers when the wiki has a new game version. Recordings are kept until you delete them in the Recordings window. Your settings, chosen actions, the ships you have boarded, the lookups' answers and how your pictures are turned are kept until you change them or remove the app. "Reset settings" in Settings puts the settings back to their defaults.
 
 A recording holds what the game's telemetry sent during the session: your ship, location and server shard, your aUEC balance, CrimeStat, contracts (including who gave them) and readings, plus the notices and the buttons you pressed. Your name and other players' names are left out. Check a recording before you share it.
 
@@ -124,9 +124,10 @@ A recording holds what the game's telemetry sent during the session: your ship, 
 **Other players' names.** The incident log shows other players' names as the game wrote them in its log, because its purpose is to say who did what to you. Those names stay on your PC. Recordings and their summaries leave out other players' names and your own name.
 
 **What leaves your PC**
-- Nothing, unless you use one of the two lookups below. Both are off by default.
+- Nothing, unless you use one of the three lookups below. All are off by default.
 - **New version check:** when you click "Check for a new version" in Settings > About, or once a day if you turn on "Check once a day" there, the deck asks GitHub (`api.github.com`) for this project's version numbers. This shows GitHub your IP address and the app's name, and nothing else. The deck only tells you about a newer version: it never downloads or installs one, and shows no text or link from the answer.
 - **FleetYards.net:** with "Look up ship cargo grids on FleetYards.net" on in Settings > General, when you open the cargo plan in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for that ship's cargo grids. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
+- **Star Citizen Wiki:** with "Look up contracts and stations on the Star Citizen Wiki" on in Settings > General, the deck asks the Star Citizen Wiki (`api.star-citizen.wiki`), a community site, about the contracts you have. It sends the id of each kind of contract, which is the same for every player who takes it, or the contract's title if the wiki does not have that id, and downloads the wiki's whole list of stations. It keeps the answers and asks for a new game version at most once a day. Like any web request, this also shows the wiki your IP address and the app's name and version, so the wiki could tell which kinds of contract someone at that address takes. Nothing else about you, your game or your session is sent. The wiki is run independently, and its data comes from the game files.
 
 Nothing is uploaded anywhere else. There are no analytics, no tracking, no advertising and no accounts. Incident reports and recordings stay on your PC unless you choose to share them yourself.
 

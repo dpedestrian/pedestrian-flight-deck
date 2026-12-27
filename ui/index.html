@@ -294,6 +294,8 @@
       <p class="note">The colours for ready, warning and danger. Critical readings also blink, and the header names them.</p>
       <label class="check"><input type="checkbox" id="fleetyards-lookup"> Look up ship cargo grids on FleetYards.net</label>
       <p class="note">For the cargo plan in the Contracts window: checks whether the ticked contracts' boxes fit your ship. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. FleetYards' grid data comes from the game files.</p>
+      <label class="check"><input type="checkbox" id="wiki-lookup"> Look up contracts and stations on the Star Citizen Wiki</label>
+      <p class="note">Shows who a contract is for, its reputation, what to bring, and which stations have a freight elevator or loading dock. The deck sends the id of each kind of contract you have (the same for every player), or its title if the wiki lacks that id, to api.star-citizen.wiki, a community site, and downloads its list of stations. It keeps them, and asks for a new game version at most once a day. Like any web request, the wiki also sees your IP address. Nothing else is sent. The wiki's data comes from the game files.</p>
     </section>
     <section id="pane-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <label class="check"><input type="checkbox" id="red-alert-on"> Red alert</label>
@@ -337,6 +339,7 @@
     <h2 id="contracts-title">Contracts</h2>
     <ul id="contracts-list"></ul>
     <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
+    <p id="contracts-source" class="note"></p>
     <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary" id="contracts-done">Done</button></form>
   </dialog>
   <dialog id="incidents-dialog" aria-labelledby="incidents-title">
