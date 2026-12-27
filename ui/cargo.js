@@ -30,6 +30,9 @@ function parseDelivery(text) {
   return { done, total, left: total - done, commodity: match[3], to: match[4] };
 }
 
+/** An objective's text without its progress, to know it again as the progress changes. */
+const withoutProgress = (text) => (text ?? '').replace(/\d+\s*\/\s*(?=\d)/g, '');
+
 const SENIOR_RANKS = /\b(experienced|senior|master|elite)\b/i;
 /** The contract's largest box from its title, such as "Member Rank - Small Cargo Haul". */
 function boxLimitFromTitle(title) {

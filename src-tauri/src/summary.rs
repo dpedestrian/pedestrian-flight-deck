@@ -296,7 +296,8 @@ pub fn summarize(frames: &[TelemetryStreamResponse], notices: &[Stamped], record
             }
             Notice::HangarQueue { .. } => {}
             // Contracts come from the telemetry; these are for the deck's contract list.
-            Notice::ContractAccepted { .. } | Notice::ContractEnded { .. } | Notice::ContractsActive { .. } | Notice::Objective { .. } => {}
+            Notice::ContractAccepted { .. } | Notice::ContractKind { .. } | Notice::ContractEnded { .. } | Notice::ContractsActive { .. }
+            | Notice::Objective { .. } | Notice::ObjectiveDone { .. } => {}
             Notice::GameVersion { .. } => {}
             // No names here, even from a recording made before they were taken out.
             Notice::CrimeAgainstYou { crime, .. } => {

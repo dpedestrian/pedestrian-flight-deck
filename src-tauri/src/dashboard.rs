@@ -90,6 +90,8 @@ pub struct Pilot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Contract {
+    /// The contract definition's id, the same as in the game's log. Empty when it has none.
+    pub definition: String,
     pub title: String,
     pub giver: String,
     pub objective: Option<String>,
@@ -360,6 +362,7 @@ impl DashboardFrame {
     ) -> Self {
         let now = frame.header.as_ref().map(|h| h.game_time_unix_ms);
         self.contract = tracked.and_then(|t| t.details.as_ref()).map(|d| Contract {
+            definition: d.contract_id.clone(),
             title: d.title.clone(),
             giver: d.giver_name.clone(),
             objective: d.current_objective.as_ref().map(|o| o.text.clone()),
@@ -869,6 +872,7 @@ mod tests {
         latch.absorb(&later);
         let shown = DashboardFrame::new(&later, "MOCK").with_contract(&later, latch.current());
         let contract = shown.contract.unwrap();
+        assert_eq!(contract.definition, "mock");
         assert_eq!(contract.title, "Mock bounty");
         assert_eq!(contract.seconds_left, Some(90));
 

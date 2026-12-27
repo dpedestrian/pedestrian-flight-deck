@@ -1268,7 +1268,7 @@ const CONTRACTS_KEY = 'contracts';
 const ENDED_KEEP_MS = 60 * 60 * 1000; // An ended contract stays listed for an hour.
 const STALE_MS = 3 * 24 * 60 * 60 * 1000; // No news for three days: the game has surely dropped it.
 const OBJECTIVE_STATES = ['active', 'complete', 'withdrawn'];
-const CONTRACT_KINDS = ['contract_accepted', 'contract_ended', 'contracts_active', 'objective'];
+const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_done'];
 // Outcomes the deck gives itself: the game had dropped the contract without a word.
 const GONE = 'gone';
 const savedContracts = () => {
@@ -1285,6 +1285,9 @@ const savedContracts = () => {
     return {};
   }
 };
+// The definition each accepted contract was made from, by mission id. Not saved: the log is read from
+// its start at every connection, and a new session names them again.
+const contractKinds = {};
 let contractsSaved = true; // False on mock data or a replay.
 let contracts = savedContracts();
 let trackedContract = null; // The mission id the telemetry's tracked contract matches, if one does.
@@ -1311,8 +1314,13 @@ function noteContract(notice) {
     return;
   }
   if (!Number.isFinite(at) || typeof notice.mission !== 'string') return;
-  // The game's own end message has no title: news only for a contract the deck knows.
-  if (notice.kind === 'contract_ended' && !notice.title && !contracts[notice.mission]) return;
+  if (notice.kind === 'contract_kind') {
+    contractKinds[notice.mission] = notice.definition; // Comes before the contract's own notice.
+    return;
+  }
+  // The game's own messages have no title: news only for a contract the deck knows.
+  const untitled = notice.kind === 'objective_done' || (notice.kind === 'contract_ended' && !notice.title);
+  if (untitled && !contracts[notice.mission]) return;
   // A made-up notice from mock data, still on its way when the player switched to the game.
   if (contractsSaved && notice.mission.startsWith('mock-')) return;
   const c = contracts[notice.mission] ??= { title: '', at, accepted: at, ended: null, objectives: {} };
@@ -1327,10 +1335,69 @@ function noteContract(notice) {
   } else if (notice.kind === 'objective') {
     if (c.ended?.outcome === GONE && c.ended.at < at) c.ended = null; // Not gone after all.
     const o = c.objectives[notice.objective];
-    if (!o) c.objectives[notice.objective] = { text: notice.text, state: notice.state, at, first: at };
-    else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
+    if (!o) {
+      // The same objective, if the telemetry told of it first.
+      const told = toldKey(notice.text);
+      const before = c.objectives[told];
+      delete c.objectives[told];
+      c.objectives[notice.objective] = { text: notice.text, state: notice.state, at, first: before?.first ?? at };
+    } else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
+  } else if (notice.kind === 'objective_done') {
+    finishObjective(c, notice.objective, at);
   }
   saveContracts();
+}
+// What the telemetry says of a tracked contract's top objective is kept with the contract, since the
+// game's log announces only some objectives and the telemetry goes silent once another is tracked.
+const TOLD = 'told:';
+const toldKey = (text) => TOLD + withoutProgress(text);
+function rememberObjective(id, text) {
+  const c = contracts[id];
+  const now = Date.now();
+  const same = Object.values(c.objectives).find((o) => withoutProgress(o.text) === withoutProgress(text));
+  if (same) {
+    if (same.state !== 'active' || same.text === text) return;
+    Object.assign(same, { text, at: now });
+  } else {
+    // Only the drop-offs add up; of the rest, the newest is enough.
+    if (!parseDelivery(text)) {
+      for (const [key, o] of Object.entries(c.objectives)) if (key.startsWith(TOLD) && !parseDelivery(o.text)) delete c.objectives[key];
+    }
+    c.objectives[toldKey(text)] = { text, state: 'active', at: now, first: now };
+  }
+  c.at = Math.max(c.at, now);
+  saveContracts();
+}
+// While one contract stays tracked: when its top objective gives way to another and its count of
+// objectives done goes up, the one before is done.
+let lastTop = { id: null, text: null, completed: 0 };
+function followTop(id, text, completed) {
+  if (id && id === lastTop.id && completed > lastTop.completed && lastTop.text && withoutProgress(lastTop.text) !== withoutProgress(text)) {
+    const o = Object.values(contracts[id].objectives).find((x) => x.state === 'active' && withoutProgress(x.text) === withoutProgress(lastTop.text));
+    if (o) {
+      Object.assign(o, { state: 'complete', at: Date.now() });
+      saveContracts();
+    }
+  }
+  lastTop = { id, text, completed };
+}
+// The game's own message that an objective is done has only an id. Its text is the one announced under
+// that id, or the only drop-off the telemetry told of, or else just what kind of objective it was.
+function finishObjective(c, objective, at) {
+  const o = c.objectives[objective];
+  if (o) {
+    if (at >= o.at && o.state === 'active') Object.assign(o, { state: 'complete', at });
+    return;
+  }
+  const what = objective.startsWith('pickup_') ? 'Pick up the cargo' : objective.startsWith('dropoff_') ? 'Deliver the cargo' : null;
+  if (!what) return;
+  const told = what.startsWith('Deliver') ? Object.entries(c.objectives).filter(([key, t]) => key.startsWith(TOLD) && parseDelivery(t.text)) : [];
+  // The telemetry and the log tell of the same moment, in either order and a little apart.
+  const justDone = told.filter(([, t]) => t.state === 'complete' && Math.abs(t.at - at) < 30_000);
+  const open = told.filter(([, t]) => t.state === 'active' && t.at <= at + 5_000);
+  const [key, known] = justDone[0] ?? (open.length === 1 ? open[0] : []);
+  if (key) delete c.objectives[key];
+  c.objectives[objective] = { text: known?.text ?? what, state: 'complete', at, first: known?.first ?? at };
 }
 // A new game session lists the contracts it still has. One from an earlier session that is not on
 // the list was dropped by the game (abandoned, expired, lost with the server) without a notice.
@@ -1358,25 +1425,31 @@ function saveContracts() {
     drawContracts();
   }, 150);
 }
-// Which listed contract the telemetry tracks: the one with its title, or if several share it (three
-// hauling contracts can), the one that has its top objective.
+// Which listed contract the telemetry tracks: the one made from the same definition, or while that is
+// unknown, with the same title (three hauling contracts can share one). If several fit, the one that
+// has its top objective, else the only one with no drop-off known yet.
 function findTracked(f) {
   let id = null;
   let objective = null;
   const title = mission(f)?.title;
-  const delivery = title ? objectiveText(mission(f).objective) ?? null : null;
   if (title) {
     const text = objectiveText(mission(f).objective);
+    const { definition } = mission(f);
     const named = listedContracts().filter(([, c]) => c.title === title && !c.ended);
-    const withObjective = named.filter(([, c]) => Object.values(c.objectives).some((o) => o.text === text));
-    const match = named.length === 1 ? named[0] : withObjective.length === 1 ? withObjective[0] : null;
+    const made = definition ? named.filter(([key]) => contractKinds[key] === definition) : [];
+    const fit = made.length > 0 ? made : named.filter(([key]) => !definition || !contractKinds[key]);
+    const only = (some) => (some.length === 1 ? some[0] : null);
+    const has = (c) => Object.values(c.objectives).some((o) => withoutProgress(o.text) === withoutProgress(text));
+    const match = only(fit) ?? (text ? only(fit.filter(([, c]) => has(c)))
+      ?? (fit.some(([, c]) => has(c)) ? null : only(fit.filter(([, c]) => !Object.values(c.objectives).some((o) => parseDelivery(o.text))))) : null);
     if (match) {
       id = match[0];
+      if (text) rememberObjective(id, text);
       objective = Object.entries(match[1].objectives).find(([, o]) => o.text === text)?.[0] ?? null;
     }
   }
-  if (id === trackedContract && objective === trackedObjective && delivery === trackedDelivery) return;
-  trackedDelivery = delivery;
+  followTop(id, id ? objectiveText(mission(f).objective) ?? null : null, mission(f)?.completed ?? 0);
+  if (id === trackedContract && objective === trackedObjective) return;
   trackedContract = id;
   trackedObjective = objective;
   drawContracts();
@@ -1403,7 +1476,6 @@ let shipsSeen = readObject(SHIPS_KEY); // class name -> { name, manufacturer, at
 let shipCargo = readObject(SHIP_CARGO_KEY); // class name -> { at, data } or { at, error }
 let planShip = localStorage.getItem(PLAN_SHIP_KEY);
 let currentShip = null; // { cls, name, manufacturer } of the ship in the newest frame
-let trackedDelivery = null; // The tracked contract's top objective, from the telemetry.
 let lookingUp = null;
 
 function noteShip(frame, waiting) {
@@ -1439,25 +1511,22 @@ function setCargo(id, changes) {
 }
 const isCargoContract = (c) => /cargo|haul|shipment|freight/i.test(c.title)
   || Object.values(c.objectives).some((o) => parseDelivery(o.text)) || Boolean(c.cargo?.scu);
-// A contract's loads (one a drop-off) and their boxes. The SCU comes from the game's notices, else
-// the tracked objective in the telemetry, else what the player typed.
+// A contract's loads (one a drop-off) and their boxes. The SCU comes from its objectives
+// (announced in the log, or remembered from when it was tracked), else what the player typed.
 function cargoOf(id, c) {
   const titled = boxLimitFromTitle(c.title);
   const chosen = LIMITS.includes(c.cargo?.limit) ? c.cargo.limit : null;
   const limit = chosen ?? titled?.limit ?? null;
+  const known = Object.values(c.objectives).some((o) => parseDelivery(o.text));
   let loads = Object.values(c.objectives).filter((o) => o.state === 'active').map((o) => parseDelivery(o.text)).filter((d) => d?.left > 0);
   let source = 'game';
-  if (loads.length === 0 && id === trackedContract) {
-    const d = parseDelivery(trackedDelivery);
-    if (d?.left > 0) { loads = [d]; source = 'telemetry'; }
-  }
   const typed = Number(c.cargo?.scu);
-  if (loads.length === 0 && Number.isFinite(typed) && typed > 0) {
+  if (!known && Number.isFinite(typed) && typed > 0) {
     loads = [{ left: Math.round(typed), total: Math.round(typed), commodity: null, to: null }];
     source = 'you';
   }
   return {
-    limit, source, loads,
+    limit, source, loads, known,
     why: chosen ? 'chosen by you' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
     boxes: limit ? loads.map((l) => splitBoxes(l.left, limit)) : [],
   };
@@ -1478,12 +1547,8 @@ function drawContractCargo(id, c, item, steps) {
   }
   pick.addEventListener('change', () => setCargo(id, { limit: Number(pick.value) || null }));
   element('span', line, `(${info.why})`).className = 'quiet';
-  if (info.source === 'telemetry') {
-    const d = info.loads[0];
-    element('span', line, `Tracked objective: ${d.left} SCU of ${d.commodity}${info.boxes[0] ? ` → ${boxText(info.boxes[0])}` : ''}`);
-  }
-  if (info.loads.length === 0 || info.source === 'you') {
-    const typed = element('label', line, info.source === 'you' ? 'SCU you entered ' : 'SCU not announced: track it in the mobiGlas, or enter it ');
+  if (!info.known) {
+    const typed = element('label', line, info.source === 'you' ? 'SCU you entered ' : 'SCU not announced: track it once in the mobiGlas, or enter it ');
     const scu = element('input', typed);
     scu.dataset.focus = `scu ${id}`;
     Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', value: info.source === 'you' ? String(info.loads[0].left) : '' });
@@ -1506,7 +1571,7 @@ function plannedLoad() {
     if (!c.cargo?.plan || c.ended) continue;
     plan.contracts += 1;
     const info = cargoOf(id, c);
-    if (info.loads.length === 0) { plan.unknown += 1; continue; }
+    if (info.loads.length === 0) { if (!info.known) plan.unknown += 1; continue; }
     if (!info.limit) { plan.noLimit += 1; continue; }
     info.loads.forEach((l, i) => {
       plan.boxes = addBoxes(plan.boxes, info.boxes[i]);

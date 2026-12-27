@@ -18,6 +18,7 @@
 //! Other players' names do leave it, in crime notices and as a ship's killer: the incident log
 //! exists to say who did what. [`Stamped::for_recording`] takes them out of recordings.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,13 @@ pub enum Notice {
     /// again with the same id when its progress changes ("Deliver 32/596 SCU of Waste to …").
     /// Objective ids repeat across contracts: only `mission` and `objective` together are unique.
     Objective { mission: String, objective: String, text: String, state: ObjectiveState },
+    /// The contract definition an accepted contract was made from, from its objective markers. The
+    /// telemetry gives the same id for the tracked contract (`contract_id`), which tells contracts
+    /// with the same title apart. Often comes just before "Contract Accepted".
+    ContractKind { mission: String, definition: String },
+    /// An objective is done, from the game's "ObjectiveUpserted" message. It has no text, but comes
+    /// for every contract, tracked or not. Its ids say what it was: `pickup_…` or `dropoff_…`.
+    ObjectiveDone { mission: String, objective: String },
     /// The game's version and build, from the head of its log ("FileVersion: 5.0.205.33738" and
     /// "Build(13468618)"), for incident reports.
     GameVersion { version: String, build: Option<String> },
@@ -190,8 +198,12 @@ const RESTRICTED: &str = "Restricted Area";
 /// `<MissionEnded> Received MissionEnded push message for: mission_id <id> - mission_state
 /// MISSION_STATE_COMPLETED`.
 const MISSION_ENDED: &str = "<MissionEnded> ";
-/// `<CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [<id>], …`. The
-/// rest of the line (the contract's kind, the marker's position) is not read.
+/// `<ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id <id> - objective_id
+/// pickup_<id>_0 - state MISSION_OBJECTIVE_STATE_COMPLETED - created 0 …`. Also sent, in another
+/// state, for each step of progress, but without an amount.
+const OBJECTIVE_UPSERTED: &str = "<ObjectiveUpserted> ";
+/// `<CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [<id>], …,
+/// contractDefinitionId[<id>], …`. The rest of the line (such as the marker's position) is not read.
 const MARKER: &str = "<CLocalMissionPhaseMarker::CreateMarker> ";
 /// A new session makes the markers of every contract still active within about two minutes of
 /// login, all within a second or two of each other (the author's logs, 2025-12 to 2026-12). Markers in
@@ -217,6 +229,8 @@ pub struct Parser {
     carried: Option<(i64, Vec<String>)>,
     /// This log's list of active contracts has been sent.
     carried_sent: bool,
+    /// The contracts whose definition has been sent: a contract has many markers.
+    kinds_sent: HashSet<String>,
     /// A notice found while reading a line that brought its own.
     pending: Option<Notice>,
 }
@@ -279,7 +293,17 @@ impl Parser {
                     missions.push(id.to_owned());
                 }
             }
-            return None;
+            let definition = bracket_after(line, "contractDefinitionId[").filter(|d| valid_mission(d))?;
+            return (valid_mission(id) && self.kinds_sent.insert(id.to_owned()))
+                .then(|| Notice::ContractKind { mission: id.to_owned(), definition: definition.to_owned() });
+        }
+        if line.contains(OBJECTIVE_UPSERTED) {
+            if word_after(line, " state ")? != "MISSION_OBJECTIVE_STATE_COMPLETED" {
+                return None;
+            }
+            let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?;
+            let objective = word_after(line, "objective_id ").filter(|id| !id.is_empty())?;
+            return Some(Notice::ObjectiveDone { mission: mission.to_owned(), objective: objective.to_owned() });
         }
         if line.contains(MISSION_ENDED) {
             let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?;
@@ -733,12 +757,25 @@ mod tests {
             let own = parser.line(&line);
             sent.extend(parser.take_pending().into_iter().chain(own));
         }
+        // Each contract's definition once, however many markers it has.
+        let (kinds, sent): (Vec<_>, Vec<_>) = sent.into_iter().partition(|n| matches!(n, Notice::ContractKind { .. }));
+        let kind = |id: &str| Notice::ContractKind { mission: id.into(), definition: "abc".into() };
+        assert_eq!(kinds, ["aaaa-1", "bbbb-2", "cccc-3", "dddd-4"].map(kind));
         assert_eq!(sent[0], Notice::ContractsActive { since: first, missions: vec!["aaaa-1".into(), "bbbb-2".into(), "cccc-3".into()] });
         assert!(matches!(sent[1], Notice::ContractEnded { outcome: Outcome::Abandoned, .. }));
         assert_eq!(sent.len(), 3);
         assert!(sent.iter().all(Notice::lasts));
         let json = serde_json::to_string(&sent[0]).unwrap();
         assert!(json.starts_with(r#"{"kind":"contracts_active","since":"#), "{json}");
+    }
+
+    #[test]
+    fn reads_objectives_done_without_a_notice() {
+        let line = |state: &str| format!("<2026-12-27T03:26:17.042Z> [Notice] <ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id 0866705c-b720 - objective_id pickup_f74ba760_0 - state MISSION_OBJECTIVE_STATE_{state} - created 0 - flags=ShowInLog| [Team_GameServices][Missions]");
+        let done = Notice::ObjectiveDone { mission: "0866705c-b720".into(), objective: "pickup_f74ba760_0".into() };
+        assert!(done.lasts());
+        assert_eq!(Parser::default().line(&line("COMPLETED")), Some(done));
+        assert_eq!(Parser::default().line(&line("INPROGRESS")), None);
     }
 
     #[test]
