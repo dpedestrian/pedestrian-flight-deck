@@ -335,10 +335,9 @@
   </dialog>
   <dialog id="contracts-dialog" aria-labelledby="contracts-title">
     <h2 id="contracts-title">Contracts</h2>
-    <p class="note">From the game's notifications. The game announces some objectives only when they move on, and some, such as cargo pickups, not at all.</p>
     <ul id="contracts-list"></ul>
     <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
-    <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary">Done</button></form>
+    <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary" id="contracts-done">Done</button></form>
   </dialog>
   <dialog id="incidents-dialog" aria-labelledby="incidents-title">
     <h2 id="incidents-title">Incidents</h2>
@@ -373,6 +372,7 @@
   <script src="models.js"></script>
   <script src="callouts.js"></script>
   <script src="cargo.js"></script>
+  <script src="contracts.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

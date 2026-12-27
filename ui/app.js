@@ -1376,7 +1376,7 @@ const CONTRACTS_KEY = 'contracts';
 const ENDED_KEEP_MS = 60 * 60 * 1000; // An ended contract stays listed for an hour.
 const STALE_MS = 3 * 24 * 60 * 60 * 1000; // No news for three days: the game has surely dropped it.
 const OBJECTIVE_STATES = ['active', 'complete', 'withdrawn'];
-const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_done', 'part_delivered'];
+const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_place', 'objective_done', 'part_delivered'];
 // Outcomes the deck gives itself: the game had dropped the contract without a word.
 const GONE = 'gone';
 const savedContracts = () => {
@@ -1396,6 +1396,31 @@ const savedContracts = () => {
 // The definition each accepted contract was made from, by mission id. Not saved: the log is read from
 // its start at every connection, and a new session names them again.
 const contractKinds = {};
+// Where each contract's cargo objectives are, by mission id, as the log told it: a marker often comes
+// just before its contract. Kept with the contract once that is known (saveContracts).
+const markedPlaces = {};
+// Places the deck learned the name of (contracts.js has those it knows): the game named a drop-off
+// there, or else the player finished a pickup there (`near`: the name is where the player was).
+const PLACES_KEY = 'places';
+const PLACES_MAX = 200;
+const goodPlace = (p) => goodPosition(p) && typeof p.name === 'string' && p.name !== '';
+let learnedPlaces = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PLACES_KEY));
+    return Array.isArray(saved) ? saved.filter(goodPlace) : [];
+  } catch {
+    return [];
+  }
+})();
+let lastPlace = { name: null, at: 0 };
+watchers.push((frame) => { if (frame.source === 'LIVE') lastPlace = { name: frame.location ?? null, at: Date.now() }; });
+function learnPlace(position, name, near) {
+  if (!contractsSaved || !goodPosition(position) || !name) return;
+  const known = placeAt(position, learnedPlaces);
+  if (known && (near || !known.near)) return;
+  learnedPlaces = [...learnedPlaces.filter((p) => p !== known), { x: position.x, y: position.y, z: position.z, name, near }].slice(-PLACES_MAX);
+  store(PLACES_KEY, JSON.stringify(learnedPlaces));
+}
 let contractsSaved = true; // False on mock data or a replay.
 let contracts = savedContracts();
 let trackedContract = null; // The mission id the telemetry's tracked contract matches, if one does.
@@ -1424,6 +1449,13 @@ function noteContract(notice) {
   if (!Number.isFinite(at) || typeof notice.mission !== 'string') return;
   if (notice.kind === 'contract_kind') {
     contractKinds[notice.mission] = notice.definition; // Comes before the contract's own notice.
+    return;
+  }
+  if (notice.kind === 'objective_place') {
+    // Made-up places never reach the player's own list, nor a place that a late mock notice brings.
+    if (contractsSaved && notice.mission.startsWith('mock-')) return;
+    (markedPlaces[notice.mission] ??= {})[notice.objective] = { x: notice.x, y: notice.y, z: notice.z };
+    if (contracts[notice.mission]) saveContracts();
     return;
   }
   // The game's own messages have no title: news only for a contract the deck knows.
@@ -1455,6 +1487,11 @@ function noteContract(notice) {
     } else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
   } else if (notice.kind === 'objective_done') {
     finishObjective(c, notice.objective, at);
+    // A pickup finished just now is where the player is, as closely as the game says.
+    const here = Math.abs(Date.now() - at) < 15_000 && Math.abs(lastPlace.at - at) < 15_000 ? lastPlace.name : null;
+    if (notice.objective.startsWith('pickup_') && here && !/ System$/.test(here)) {
+      learnPlace(markedPlaces[notice.mission]?.[notice.objective], here, true);
+    }
   } else if (notice.kind === 'part_delivered') {
     c.parts = { ...c.parts, [notice.objective]: Math.max(c.parts?.[notice.objective] ?? 0, at) };
   }
@@ -1549,6 +1586,9 @@ function saveContracts() {
   contractsTimer = setTimeout(() => {
     const now = Date.now();
     for (const [id, c] of Object.entries(contracts)) {
+      if (markedPlaces[id]) c.places = { ...c.places, ...markedPlaces[id] };
+      // A drop-off the game names tells the name of its place.
+      for (const [key, o] of Object.entries(c.objectives)) learnPlace(c.places?.[key], parseDelivery(o.text)?.to, false);
       if (c.ended ? now - c.ended.at >= ENDED_KEEP_MS : now - c.at >= STALE_MS) delete contracts[id];
     }
     if (contractsSaved) store(CONTRACTS_KEY, JSON.stringify(contracts));
@@ -1585,7 +1625,7 @@ function findTracked(f) {
   drawContracts();
 }
 const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-// ---- Cargo planner (cargo.js holds the sums). Each cargo contract shows the boxes of each drop-off;
+// ---- Cargo planner (cargo.js holds the sums). A cargo contract's details show the boxes of each drop-off;
 // ticked contracts add up to a plan; with the FleetYards.net lookup on (Settings, off by default),
 // the plan is packed into the chosen ship's cargo grids. The deck's only connection beyond this PC.
 const SHIPS_KEY = 'ships-seen';
@@ -1640,7 +1680,8 @@ function setCargo(id, changes) {
   saveContracts();
 }
 const isCargoContract = (c) => /cargo|haul|shipment|freight/i.test(c.title)
-  || Object.values(c.objectives).some((o) => parseDelivery(o.text)) || Boolean(c.cargo?.scu);
+  || Object.values(c.objectives).some((o) => parseDelivery(o.text)) || Boolean(c.cargo?.scu)
+  || Object.keys(c.places ?? {}).length > 0;
 // A contract's loads (one a drop-off) and their boxes. The SCU comes from its objectives
 // (announced in the log, or remembered from when it was tracked), else what the player typed.
 function cargoOf(id, c) {
@@ -1660,39 +1701,6 @@ function cargoOf(id, c) {
     why: chosen ? 'chosen by you' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
     boxes: limit ? loads.map((l) => splitBoxes(l.left, limit)) : [],
   };
-}
-
-function drawContractCargo(id, c, item, steps) {
-  const info = cargoOf(id, c);
-  const line = element('div', item);
-  line.className = 'cargo';
-  const label = element('label', line, 'Boxes up to ');
-  const pick = element('select', label);
-  pick.dataset.focus = `limit ${id}`;
-  if (!info.limit) element('option', pick, '?').value = '';
-  for (const size of LIMITS) {
-    const option = element('option', pick, `${size} SCU`);
-    option.value = String(size);
-    option.selected = size === info.limit;
-  }
-  pick.addEventListener('change', () => setCargo(id, { limit: Number(pick.value) || null }));
-  element('span', line, `(${info.why})`).className = 'quiet';
-  if (!info.known) {
-    const typed = element('label', line, info.source === 'you' ? 'SCU you entered ' : 'SCU not announced: track it once in the mobiGlas, or enter it ');
-    const scu = element('input', typed);
-    scu.dataset.focus = `scu ${id}`;
-    Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', value: info.source === 'you' ? String(info.loads[0].left) : '' });
-    scu.addEventListener('change', () => setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null }));
-    if (info.source === 'you' && info.boxes[0]) element('span', line, `→ ${boxText(info.boxes[0])}`);
-  }
-  // The boxes of each announced drop-off, beside its objective.
-  if (info.source === 'game' && steps) {
-    for (const step of steps.children) {
-      const d = parseDelivery(step.dataset.text);
-      if (!d || d.left <= 0 || step.dataset.state !== 'active') continue;
-      element('small', step, info.limit ? `→ ${boxText(splitBoxes(d.left, info.limit))}` : '→ choose the box size');
-    }
-  }
 }
 
 function plannedLoad() {
@@ -1749,7 +1757,7 @@ function gridSummary(holds) {
 // The ship choice and Try again keep the keyboard focus through a redraw.
 function drawPlan() {
   const panel = $('cargo-plan');
-  keepFocus(panel, buildPlan, () => panel.querySelector('[data-focus="ship"]') ?? $('contracts-clear'));
+  keepFocus(panel, buildPlan, () => panel.querySelector('[data-focus="ship"]') ?? $('contracts-done'));
 }
 function buildPlan() {
   const panel = $('cargo-plan');
@@ -1859,8 +1867,6 @@ const OUTCOMES = {
   ended: ['Ended', ''],
   [GONE]: ['No longer in the game', ''],
 };
-// What the objective marks (style.css draws them) say to a screen reader.
-const OBJECTIVE_WORDS = { complete: 'Done', withdrawn: 'Withdrawn' };
 function drawContracts() {
   const listed = listedContracts();
   const active = listed.filter(([, c]) => !c.ended).length;
@@ -1870,73 +1876,211 @@ function drawContracts() {
   const list = $('contracts-list');
   // A tick, box size or Dismiss keeps the keyboard focus through the redraw; after a Dismiss it goes
   // to the first contract left.
-  keepFocus(list, () => drawContractList(list, listed), () => list.querySelector('[data-focus]') ?? $('contracts-clear'));
+  keepFocus(list, () => drawContractList(list, listed), () => list.querySelector('[data-focus]') ?? $('contracts-done'));
+  setHidden($('contracts-clear'), active === listed.length);
   if (listed.length === 0 && $('contracts-dialog').open) $('contracts-dialog').close();
   drawPlan();
 }
+// The rows opened for their details, and whether the finished contracts are unfolded. Not saved.
+const openContracts = new Set();
+let finishedOpen = false;
+const STOP_WORDS = { complete: 'Done', withdrawn: 'Withdrawn' };
+const UNKNOWN_PLACE = 'Location not known yet';
+
+/** What a contract's row says: { way, amount, progress, level }. */
+function contractSummary(c, info, stops, parts) {
+  const { pickups, drops, others } = stops;
+  const now = others.find((o) => o.state === 'active') ?? others.at(-1);
+  const summary = { way: null, amount: null, progress: null, level: '', goods: '' };
+  if (pickups.length || drops.length) {
+    const from = pickups.length ? placesText(pickups, 'pickups', 'Place not known') : null;
+    summary.way = [from, placesText(drops, 'drop-offs', 'place not known')];
+  } else if (now) summary.progress = now.text;
+  if (!isCargoContract(c)) return summary;
+  const loads = drops.map((d) => d.load).filter(Boolean);
+  const silent = drops.filter((d) => !d.load && d.state === 'active').length;
+  const total = loads.reduce((sum, l) => sum + l.total, 0);
+  const done = loads.reduce((sum, l) => sum + l.done, 0);
+  const goods = [...new Set(loads.map((l) => l.commodity))];
+  const good = goods.length === 1 ? goods[0] : goods.length ? `${goods.length} goods` : '';
+  summary.goods = goods.length > 1 ? goods.join(', ') : '';
+  if (loads.length) {
+    summary.amount = [String(total - done), `SCU${goods.length > 1 ? ',' : ''} ${good}${done ? ' left' : ''}`];
+    summary.progress = done ? `${done} of ${total} delivered` : 'none delivered';
+    if (parts.stale.size || parts.unknown) Object.assign(summary, { progress: 'more delivered since', level: 'warning' });
+    else if (silent) Object.assign(summary, { progress: `${plural(silent, 'drop-off')} without an amount`, level: 'warning' });
+  } else if (info.source === 'you') summary.amount = [String(info.loads[0].left), 'SCU, entered by you'];
+  else if (!c.ended) summary.amount = [null, 'Amount not known'];
+  return summary;
+}
+
 function drawContractList(list, listed) {
   list.replaceChildren();
-  for (const [id, c] of listed) {
-    const item = element('li', list);
-    if (id === trackedContract) item.dataset.tracked = '';
-    if (c.ended) item.dataset.ended = '';
-    const head = element('div', item);
-    head.className = 'head';
-    const cargo = isCargoContract(c) && !c.ended;
-    if (cargo) {
-      const tick = element('input', head);
-      Object.assign(tick, { type: 'checkbox', checked: Boolean(c.cargo?.plan), title: 'Add to the cargo plan' });
-      tick.dataset.focus = `plan ${id}`;
-      tick.setAttribute('aria-label', `Add ${c.title || 'this contract'} to the cargo plan`);
-      tick.addEventListener('change', () => setCargo(id, { plan: tick.checked }));
-    }
-    element('strong', head, c.title || 'Contract');
-    if (id === trackedContract) element('span', head, 'Tracked').className = 'tag';
-    if (c.ended) {
-      const [word, level] = OUTCOMES[c.ended.outcome] ?? [c.ended.outcome, ''];
-      const tag = element('span', head, word);
-      tag.className = 'tag';
-      setData(tag, 'level', level);
-    }
-    element('time', head, `${c.ended ? 'ended' : 'taken'} ${clock.format(c.ended?.at ?? c.accepted)}`);
-    const dismiss = element('button', head, 'Dismiss');
-    dismiss.type = 'button';
-    dismiss.dataset.focus = `dismiss ${id}`;
-    dismiss.setAttribute('aria-label', `Dismiss ${c.title || 'this contract'}`);
-    dismiss.addEventListener('click', () => {
-      delete contracts[id];
-      saveContracts();
-    });
-    const objectives = Object.entries(c.objectives).sort(([, a], [, b]) => a.first - b.first);
-    const parts = c.ended ? { stale: new Set(), unknown: false } : partsOf(c);
-    if (parts.unknown) element('p', item, 'Partly delivered. Track it in the mobiGlas to see how much.');
-    if (objectives.length === 0) {
-      if (!parts.unknown) element('p', item, 'No objectives announced yet.');
-      if (cargo) drawContractCargo(id, c, item, null);
-      continue;
-    }
-    const steps = element('ul', item);
-    for (const [key, o] of objectives) {
-      const step = element('li', steps, o.text);
-      step.dataset.state = o.state;
-      step.dataset.text = o.text;
-      const current = id === trackedContract && key === trackedObjective;
-      if (parts.stale.has(key)) {
-        const tag = element('span', step, 'More delivered since');
-        tag.className = 'tag';
-        tag.title = 'The game told of a delivery, but not how much. Track the contract in the mobiGlas to see it.';
-      }
-      if (current) step.dataset.current = '';
-      const word = current ? 'Current' : OBJECTIVE_WORDS[o.state];
-      if (word) {
-        const said = document.createElement('span');
-        said.className = 'visually-hidden';
-        said.textContent = `${word}: `;
-        step.prepend(said);
-      }
-    }
-    if (cargo) drawContractCargo(id, c, item, steps);
+  const active = listed.filter(([, c]) => !c.ended);
+  const ended = listed.filter(([, c]) => c.ended);
+  for (const [id, c] of active) drawContract(element('li', list), id, c);
+  if (ended.length === 0) return;
+  const fold = element('details', element('li', list));
+  fold.open = finishedOpen;
+  const head = element('summary', fold, `${ended.length} finished in the last hour`);
+  head.dataset.focus = 'finished';
+  fold.addEventListener('toggle', () => { finishedOpen = fold.open; });
+  const inner = element('ul', fold);
+  for (const [id, c] of ended) drawContract(element('li', inner), id, c);
+}
+
+function drawContract(item, id, c) {
+  const stops = contractStops(c, learnedPlaces);
+  const parts = c.ended ? { stale: new Set(), unknown: false } : partsOf(c);
+  const info = cargoOf(id, c);
+  const cargo = isCargoContract(c) && !c.ended;
+  const summary = contractSummary(c, info, stops, parts);
+  const title = c.title || 'Contract';
+  const open = openContracts.has(id);
+  if (id === trackedContract) item.dataset.tracked = '';
+  if (c.ended) item.dataset.ended = '';
+
+  const row = element('div', item);
+  row.className = 'row';
+  if (cargo) {
+    const tick = element('input', row);
+    Object.assign(tick, { type: 'checkbox', checked: Boolean(c.cargo?.plan), title: 'Add to the cargo plan' });
+    tick.dataset.focus = `plan ${id}`;
+    tick.setAttribute('aria-label', `Add ${title} to the cargo plan`);
+    tick.addEventListener('change', () => setCargo(id, { plan: tick.checked }));
   }
+  const way = element('strong', row);
+  way.className = 'way';
+  if (summary.way) {
+    const [from, to] = summary.way;
+    way.append(from ?? 'To', ' ');
+    if (from) {
+      const arrow = element('i', way, '→');
+      arrow.setAttribute('aria-label', 'to');
+      arrow.setAttribute('role', 'img');
+      way.append(' ');
+    }
+    way.append(to);
+  } else way.append(title);
+  if (id === trackedContract) element('span', way, 'Tracked').className = 'tag';
+
+  const amount = element('span', row);
+  amount.className = 'amount';
+  if (c.ended) {
+    const [word, level] = OUTCOMES[c.ended.outcome] ?? [c.ended.outcome, ''];
+    amount.textContent = word;
+    setData(amount, 'level', level);
+  } else if (summary.amount) {
+    if (summary.amount[0]) element('b', amount, summary.amount[0]);
+    else setData(amount, 'level', 'warning');
+    amount.append(summary.amount[0] ? ' ' : '', summary.amount[1]);
+    if (summary.goods) amount.title = summary.goods;
+  }
+  const toggle = element('button', row, open ? '▾' : '▸');
+  toggle.type = 'button';
+  toggle.className = 'open';
+  toggle.dataset.focus = `open ${id}`;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-label', `Details of ${title}`);
+  toggle.addEventListener('click', () => {
+    if (open) openContracts.delete(id);
+    else openContracts.add(id);
+    drawContracts();
+  });
+  const sub = element('span', row, summary.way ? title : summary.progress);
+  sub.className = 'sub';
+  const progress = element('span', row, c.ended ? clock.format(c.ended.at) : summary.way || cargo ? summary.progress : null);
+  progress.className = 'progress';
+  setData(progress, 'level', c.ended ? '' : summary.level);
+  if (summary.level) progress.title = 'Track the contract in the mobiGlas to see the amounts.';
+
+  if (cargo && !info.known && info.source !== 'you') drawTypedScu(id, info, item);
+  if (open) drawContractDetails(id, c, item, { stops, parts, info, cargo });
+}
+
+function drawTypedScu(id, info, parent) {
+  const line = element('label', parent, info.source === 'you' ? 'SCU ' : 'Track it once in the mobiGlas, or enter it: ');
+  line.className = 'typed';
+  const scu = element('input', line);
+  scu.dataset.focus = `scu ${id}`;
+  Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', value: info.source === 'you' ? String(info.loads[0].left) : '' });
+  scu.addEventListener('change', () => setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null }));
+  if (info.source !== 'you') line.append(' SCU');
+}
+
+function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
+  const more = element('div', item);
+  more.className = 'more';
+  const list = element('ul', more);
+  const line = (state, current) => {
+    const node = element('li', list);
+    node.dataset.state = state;
+    if (current) node.dataset.current = '';
+    const word = current ? 'Current' : STOP_WORDS[state];
+    if (word) element('span', node, `${word}: `).className = 'visually-hidden';
+    return node;
+  };
+  const drawStop = (stop, what) => {
+    const node = line(stop.state, id === trackedContract && stop.textKey === trackedObjective);
+    element('small', node, what).className = 'what';
+    const place = element('span', node, stop.place ? `${stop.place.near ? 'At or near ' : ''}${stop.place.name}` : UNKNOWN_PLACE);
+    place.className = 'place';
+    if (!stop.place) {
+      place.classList.add('quiet');
+      place.title = 'The deck has not seen the game name this place. It learns it when you finish the pickup there.';
+    } else if (stop.place.near) place.title = 'Where you were when you finished a pickup here. The game has not named the place itself.';
+    if (stop.place?.where) element('small', place, stop.place.where);
+    if (!stop.load) return;
+    const load = element('span', node, `${stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity}`);
+    load.className = 'load';
+    if (c.ended || stop.state !== 'active') return;
+    if (parts.stale.has(stop.textKey) || parts.stale.has(stop.key)) {
+      load.append(' or more');
+      load.title = 'The game told of another delivery, but not how much. Track the contract in the mobiGlas to see it.';
+    }
+    if (info.limit && stop.load.left > 0) {
+      const boxes = element('small', load, boxText(splitBoxes(stop.load.left, info.limit)));
+      boxes.title = 'An estimate: largest allowed box first.';
+    }
+  };
+  for (const stop of stops.pickups) drawStop(stop, 'Pick up');
+  for (const stop of stops.drops) drawStop(stop, 'Deliver');
+  for (const o of stops.others) element('span', line(o.state, id === trackedContract && o.key === trackedObjective), o.text).className = 'text';
+  if (list.children.length === 0) {
+    list.remove();
+    element('p', more, 'No objectives announced yet.').className = 'quiet';
+  }
+  if (parts.unknown) element('p', more, 'Partly delivered. Track it in the mobiGlas to see how much.').className = 'quiet';
+
+  const foot = element('div', more);
+  foot.className = 'foot';
+  if (cargo) {
+    const label = element('label', foot, 'Boxes up to ');
+    label.title = info.why;
+    const pick = element('select', label);
+    pick.dataset.focus = `limit ${id}`;
+    if (!info.limit) element('option', pick, '?').value = '';
+    for (const size of LIMITS) {
+      const option = element('option', pick, `${size} SCU`);
+      option.value = String(size);
+      option.selected = size === info.limit;
+    }
+    pick.addEventListener('change', () => setCargo(id, { limit: Number(pick.value) || null }));
+    if (info.source === 'you') {
+      drawTypedScu(id, info, foot);
+      if (info.boxes[0]) element('small', foot, boxText(info.boxes[0]));
+    }
+  }
+  element('time', foot, `Taken ${clock.format(c.accepted)}`);
+  const dismiss = element('button', foot, 'Dismiss');
+  dismiss.type = 'button';
+  dismiss.dataset.focus = `dismiss ${id}`;
+  dismiss.setAttribute('aria-label', `Dismiss ${c.title || 'this contract'}`);
+  dismiss.addEventListener('click', () => {
+    openContracts.delete(id);
+    delete contracts[id];
+    saveContracts();
+  });
 }
 $('contracts').addEventListener('click', () => {
   drawContracts();

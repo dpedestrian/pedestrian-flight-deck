@@ -12,14 +12,14 @@
 //! window. For contracts, a few more kinds of line give only ids and states: the game's own
 //! "MissionEnded" and "EndMission" lines (a contract can end with no HUD notice, abandoned or
 //! expired), its objective updates, and the objective markers each login makes for every contract
-//! still active (see [`Login`]).
+//! still active (see [`Login`]), with the position of each cargo pickup and drop-off.
 //!
 //! The player's account id is held here only to tell their ships and contracts from others'.
 //!
 //! Other players' names do leave it, in crime notices and as a ship's killer: the incident log
 //! exists to say who did what. [`Stamped::for_recording`] takes them out of recordings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -56,6 +56,10 @@ pub enum Notice {
     /// telemetry gives the same id for the tracked contract (`contract_id`), which tells contracts
     /// with the same title apart. Often comes just before "Contract Accepted".
     ContractKind { mission: String, definition: String },
+    /// Where a cargo pickup (`pickup_…`) or drop-off (`dropoff_…`) is, from its objective marker: its
+    /// position in metres, from the centre of the planet, moon or Lagrange point it belongs to. The
+    /// line does not say which. A station has the same position in every session.
+    ObjectivePlace { mission: String, objective: String, x: i64, y: i64, z: i64 },
     /// An objective is done, from the game's "ObjectiveUpserted" message. It has no text, but comes
     /// for every contract, tracked or not. Its ids say what it was: `pickup_…` or `dropoff_…`.
     ObjectiveDone { mission: String, objective: String },
@@ -211,7 +215,7 @@ const LEFT_CONTRACT: &str = "CompletionType[Abandon] Reason[Player left]";
 /// state, for each step of progress, but without an amount.
 const OBJECTIVE_UPSERTED: &str = "<ObjectiveUpserted> ";
 /// `<CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [<id>], …,
-/// contractDefinitionId[<id>], …`. The rest of the line (such as the marker's position) is not read.
+/// contractDefinitionId[<id>], objectiveId [<id>], …, position [x: 1.0, y: 2.0, z: 3.0] …`.
 const MARKER: &str = "<CLocalMissionPhaseMarker::CreateMarker> ";
 /// `<Join PU> address[…] …`: a login to the persistent universe begins. One log can hold several.
 const JOIN: &str = "<Join PU>";
@@ -253,8 +257,10 @@ pub struct Parser {
     login: Option<Login>,
     /// The contracts whose definition has been sent: a contract has many markers.
     kinds_sent: HashSet<String>,
-    /// A notice found while reading a line that brought its own.
-    pending: Option<Notice>,
+    /// The place sent for each objective: it has a marker for each elevator, and again at each login.
+    places_sent: HashMap<(String, String), (i64, i64, i64)>,
+    /// Notices found while reading a line, besides its own.
+    pending: Vec<Notice>,
 }
 
 impl Parser {
@@ -267,9 +273,9 @@ impl Parser {
         notice
     }
 
-    /// A notice that came with the last line, before that line's own: take it first.
-    pub fn take_pending(&mut self) -> Option<Notice> {
-        self.pending.take()
+    /// Notices that came with the last line, before that line's own: take them first.
+    pub fn take_pending(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.pending)
     }
 
     /// Starts a list of active contracts at each login, and sends it, empty or not, once the player
@@ -284,7 +290,7 @@ impl Parser {
         match login.in_game {
             None if line.contains(TASK_FINISHED) && line.contains(IN_GAME) && line.contains(PU_RULES) => login.in_game = Some(at),
             Some(in_game) if at > in_game + LOGIN_SETTLE_MS => {
-                self.pending = self.login.take().map(|l| Notice::ContractsActive { since: l.since, missions: l.missions });
+                self.pending.extend(self.login.take().map(|l| Notice::ContractsActive { since: l.since, missions: l.missions }));
             }
             _ => {}
         }
@@ -327,11 +333,12 @@ impl Parser {
         if line.contains(MARKER) {
             let id = bracket_after(line, "missionId [").filter(|id| valid_mission(id))?;
             self.still_active(id);
-            let definition = bracket_after(line, "contractDefinitionId[").filter(|d| valid_mission(d))?;
-            return self
-                .kinds_sent
-                .insert(id.to_owned())
-                .then(|| Notice::ContractKind { mission: id.to_owned(), definition: definition.to_owned() });
+            if let Some(definition) = bracket_after(line, "contractDefinitionId[").filter(|d| valid_mission(d)) {
+                if self.kinds_sent.insert(id.to_owned()) {
+                    self.pending.push(Notice::ContractKind { mission: id.to_owned(), definition: definition.to_owned() });
+                }
+            }
+            return self.place(id, line);
         }
         if line.contains(OBJECTIVE_UPSERTED) {
             let mission = word_after(line, "mission_id ").filter(|id| valid_mission(id))?.to_owned();
@@ -365,6 +372,18 @@ impl Parser {
             return Some(Notice::ContractEnded { mission: mission.to_owned(), title: String::new(), outcome });
         }
         None
+    }
+
+    /// Where a marker's cargo pickup or drop-off is, if that was not sent yet.
+    fn place(&mut self, mission: &str, line: &str) -> Option<Notice> {
+        let objective = bracket_after(line, "objectiveId [").filter(|o| o.starts_with("pickup_") || o.starts_with("dropoff_"))?;
+        let at = position(bracket_after(line, "position [")?)?;
+        let key = (mission.to_owned(), objective.to_owned());
+        if self.places_sent.insert(key, at) == Some(at) {
+            return None;
+        }
+        let (x, y, z) = at;
+        Some(Notice::ObjectivePlace { mission: mission.to_owned(), objective: objective.to_owned(), x, y, z })
     }
 
     /// `<Vehicle Destroyed> Vehicle 'CRUS_Starlifter_C2_100000000001' [100000000001] class
@@ -496,6 +515,16 @@ fn contract(text: &str) -> Option<Notice> {
 /// A mission id: hex digits and dashes, not all zero (the id of notices that belong to no contract).
 fn valid_mission(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && !id.chars().all(|c| c == '0' || c == '-')
+}
+
+/// `x: -315346.452214, y: 302409.057066, z: -100477.857041`, to the metre.
+fn position(text: &str) -> Option<(i64, i64, i64)> {
+    let mut axes = text.split(',').zip(["x:", "y:", "z:"]).map(|(part, axis)| {
+        let metres: f64 = part.trim().strip_prefix(axis)?.trim().parse().ok()?;
+        // Far beyond any star system: not a position.
+        (metres.abs() < 1e14).then(|| metres.round() as i64)
+    });
+    Some((axes.next()??, axes.next()??, axes.next()??))
 }
 
 /// The text between `label` (which ends with its opening quote) and the next `'`.
@@ -809,7 +838,7 @@ mod tests {
         parser.line(&in_game("14:01:30.000", "SC_Default"));
         parser.line(r#"<2026-12-22T14:01:31.000Z> [Notice] <SHUDEvent_OnNotification> Added notification "Contract Accepted:  A title: " [6] to queue. New queue size: 1, MissionId: [aaaa-1], ObjectiveId: [] [Missions]"#);
         parser.line("<2026-12-22T14:02:01.000Z> anything");
-        assert!(matches!(parser.take_pending(), Some(Notice::ContractsActive { missions, .. }) if missions == ["aaaa-1"]));
+        assert!(matches!(&parser.take_pending()[..], [Notice::ContractsActive { missions, .. }] if *missions == ["aaaa-1"]));
     }
 
     #[test]
@@ -849,6 +878,7 @@ mod tests {
             sent.extend(parser.take_pending().into_iter().chain(own));
         }
         // Each contract's definition once, however many markers it has.
+        sent.retain(|n| !matches!(n, Notice::ObjectivePlace { .. }));
         let (kinds, sent): (Vec<_>, Vec<_>) = sent.into_iter().partition(|n| matches!(n, Notice::ContractKind { .. }));
         let kind = |id: &str| Notice::ContractKind { mission: id.into(), definition: "abc".into() };
         assert_eq!(kinds, ["aaaa-1", "bbbb-2", "dddd-4"].map(kind));
@@ -862,6 +892,22 @@ mod tests {
         assert!(sent.iter().all(Notice::lasts));
         let json = serde_json::to_string(&sent[0]).unwrap();
         assert!(json.starts_with(r#"{"kind":"contracts_active","since":"#), "{json}");
+    }
+
+    #[test]
+    fn reads_where_cargo_goes_once_an_objective() {
+        let mut parser = Parser::default();
+        let place = |objective: &str, x| Notice::ObjectivePlace { mission: "aaaa-1".into(), objective: objective.into(), x, y: 2, z: -3 };
+        let line = marker("14:00:00.000", "aaaa-1");
+        assert_eq!(parser.line(&line), Some(place("pickup_1", -1)));
+        assert_eq!(parser.take_pending(), [Notice::ContractKind { mission: "aaaa-1".into(), definition: "abc".into() }]);
+        assert_eq!(parser.line(&line), None); // One marker for each elevator.
+        assert!(parser.take_pending().is_empty());
+        assert_eq!(parser.line(&line.replace("pickup_1", "dropoff_1")), Some(place("dropoff_1", -1)));
+        assert_eq!(parser.line(&line.replace("x: -1.0", "x: -70.6")), Some(place("pickup_1", -71))); // Moved.
+        assert_eq!(parser.line(&line.replace("pickup_1", "55e35ab0-b8b6")), None); // Not cargo.
+        assert_eq!(parser.line(&line.replace("pickup_1", "pickup_2").replace("y: 2.0", "y: ?")), None);
+        assert!(place("pickup_1", -1).lasts());
     }
 
     #[test]

@@ -78,6 +78,16 @@ pub fn notices(send: impl Fn(crate::game_log::Stamped) + Send + 'static) -> crat
         text: text.into(),
         state,
     };
+    let place = |mission: &str, objective: &str, (x, y, z): (i64, i64, i64)| Notice::ObjectivePlace {
+        mission: mission.into(),
+        objective: objective.into(),
+        x,
+        y,
+        z,
+    };
+    const GASLIGHT: (i64, i64, i64) = (-19125581, 10432691, 17665446);
+    const CHECKMATE: (i64, i64, i64) = (-11023700, -25541100, 2570900);
+    const NOWHERE: (i64, i64, i64) = (1234567, 2345678, 3456789); // No place the deck knows.
     const LOOP_S: u64 = 30;
     crate::game_log::Watch::spawn(move |stop| {
         let mut timeline = [
@@ -88,11 +98,14 @@ pub fn notices(send: impl Fn(crate::game_log::Stamped) + Send + 'static) -> crat
             (18, Notice::RefineryDone { station: "MIC-L1 Shallow Frontier Station".into() }),
             (0, accepted("mock-dropped", "Mock contract the game dropped")),
             (1, accepted("mock-bounty", "Mock bounty")),
-            // Cargo: one with its drop-offs announced (8 SCU boxes), one without (4 SCU boxes).
+            // Cargo: one with its drop-offs announced (8 SCU boxes), one without (4 SCU boxes). One place is unknown.
             (1, accepted("mock-haul", "Member Rank - Mock Medium Cargo Haul")),
             (1, objective("mock-haul", "drop-1", "Deliver 0/18 SCU of Waste to Checkmate", ObjectiveState::Active)),
             (1, objective("mock-haul", "drop-2", "Deliver 0/10 SCU of Aluminum to Lorville", ObjectiveState::Active)),
+            (1, place("mock-haul", "pickup_1", GASLIGHT)),
             (2, accepted("mock-haul-small", "Rookie Rank - Mock Small Cargo Haul")),
+            (2, place("mock-haul-small", "pickup_1", NOWHERE)),
+            (2, place("mock-haul-small", "dropoff_1", CHECKMATE)),
             (1, objective("mock-bounty", "find", "Go to the last known location", ObjectiveState::Active)),
             (3, accepted("mock-delivery", "Mock delivery")),
             (3, objective("mock-delivery", "pickup", "Collect 4 boxes at Area18", ObjectiveState::Active)),
