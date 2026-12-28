@@ -84,6 +84,7 @@ pub fn notices(send: impl Fn(crate::game_log::Stamped) + Send + 'static) -> crat
         x,
         y,
         z,
+        zone: None,
     };
     const GASLIGHT: (i64, i64, i64) = (-19125581, 10432691, 17665446);
     const CHECKMATE: (i64, i64, i64) = (-11023700, -25541100, 2570900);

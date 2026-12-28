@@ -19,7 +19,7 @@ body:
     attributes:
       label: Deck version
       description: Shown in the deck under Settings > About (from 0.2.1). For 0.2.0, use the version you downloaded, or look in Windows Settings > Apps > Installed apps.
-      placeholder: "0.2.3"
+      placeholder: "0.3.0"
     validations:
       required: true
   - type: dropdown
@@ -78,13 +78,14 @@ body:
         - Recordings
         - Themes or colours
         - Your own art
+        - The deck crashed or closed by itself
         - Installing, updating or moving data from SC MFD Deck
         - Something else
   - type: textarea
     id: extra
     attributes:
       label: Screenshots or other details
-      description: Drag screenshots in here. Check them for other players' names first.
+      description: Drag screenshots in here. Check them for other players' names first. If the deck crashed (from 0.3.0), add crash-log.txt too. Settings > About > Open log folder shows it.
   - type: checkboxes
     id: privacy
     attributes:

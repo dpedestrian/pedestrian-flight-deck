@@ -33,6 +33,8 @@ pub struct ShipCargo {
     pub slug: String,
     pub scu: f64,
     pub holds: Vec<Hold>,
+    /// FleetYards' docking size, "XS" to "XL", if it tells.
+    pub dock: Option<&'static str>,
 }
 
 /// One cargo grid. Its size is in 1.25 m cells: `x` and `y` across the floor, `z` up.
@@ -57,6 +59,14 @@ struct Model {
     sc_identifier: Option<String>,
     #[serde(default)]
     cargo_holds: Vec<RawHold>,
+    #[serde(default)]
+    metrics: Metrics,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metrics {
+    dock_size: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +113,15 @@ fn ship_cargo(model: Model) -> ShipCargo {
             max_box: h.max_container_size.as_ref().map_or(32, |s| s.size.round() as u32),
         })
         .collect();
-    ShipCargo { name: model.name, slug: model.slug, scu: holds.iter().map(|h| h.scu).sum(), holds }
+    let dock = match model.metrics.dock_size.as_deref() {
+        Some("extra_small") => Some("XS"),
+        Some("small") => Some("S"),
+        Some("medium") => Some("M"),
+        Some("large") => Some("L"),
+        Some("extra_large") => Some("XL"),
+        _ => None,
+    };
+    ShipCargo { name: model.name, slug: model.slug, scu: holds.iter().map(|h| h.scu).sum(), holds, dock }
 }
 
 /// FleetYards' usual id for a class name: "DRAK_Cutlass_Black" is "drak-cutlass-black". Some
@@ -192,7 +210,7 @@ mod tests {
     #[test]
     fn reads_holds_in_cells() {
         // Trimmed from FleetYards' answer for the Cutlass Black.
-        let json = r#"{"name":"Cutlass Black","slug":"drak-cutlass-black","scIdentifier":"drak_cutlass_black","other":1,
+        let json = r#"{"name":"Cutlass Black","slug":"drak-cutlass-black","scIdentifier":"drak_cutlass_black","other":1,"metrics":{"dockSize":"small","size":"medium"},
             "cargoHolds":[
               {"limits":{"max":{"capacity":2},"min":{"capacity":1}},"capacity":40,"dimensions":{"x":5,"y":6.25,"z":2.5},
                "maxContainerSize":{"size":16,"dimensions":{"x":5,"y":2.5,"z":2.5}},"name":"hardpoint_cargogrid_main"},
@@ -200,6 +218,7 @@ mod tests {
         let ship = ship_cargo(serde_json::from_str(json).unwrap());
         assert_eq!(ship.slug, "drak-cutlass-black");
         assert_eq!(ship.scu, 46.0);
+        assert_eq!(ship.dock, Some("S"));
         assert_eq!(ship.holds[0], Hold { scu: 40.0, x: 4, y: 5, z: 2, max_box: 16 });
         assert_eq!(ship.holds[1], Hold { scu: 6.0, x: 1, y: 3, z: 2, max_box: 2 });
     }
@@ -212,7 +231,7 @@ mod tests {
         assert_eq!((cutlass.slug.as_str(), cutlass.scu), ("drak-cutlass-black", 46.0));
         // Their ids differ from the class names: found by a name search.
         let c2 = lookup("CRUS_Starlifter_C2", "Crusader C2 Hercules Starlifter", "Crusader Industries").unwrap();
-        assert_eq!(c2.slug, "crus-c2-hercules");
+        assert_eq!((c2.slug.as_str(), c2.dock), ("crus-c2-hercules", Some("L")));
         let centaurus = lookup("RSI_Constellation_Mk5_Centaurus", "RSI Constellation Mk V Centaurus", "Roberts Space Industries").unwrap();
         assert_eq!(centaurus.holds[0].max_box, 32);
         // FleetYards calls it rsi_aurora_gs_mr: found by its name.
@@ -223,7 +242,7 @@ mod tests {
 
     #[test]
     fn picks_by_class_or_else_by_one_matching_name() {
-        let model = |name: &str, id: &str| Model { name: name.into(), slug: name.into(), sc_identifier: Some(id.into()), cargo_holds: vec![] };
+        let model = |name: &str, id: &str| Model { name: name.into(), slug: name.into(), sc_identifier: Some(id.into()), cargo_holds: vec![], metrics: Metrics::default() };
         let items = || vec![model("Aurora Mk I LN", "rsi_aurora_gs_ln"), model("Aurora Mk I MR", "rsi_aurora_gs_mr")];
         assert_eq!(pick(items(), "rsi_aurora_gs_ln", "x").unwrap().name, "Aurora Mk I LN");
         assert_eq!(pick(items(), "rsi_aurora_mr", "RSI Aurora Mk I MR").unwrap().name, "Aurora Mk I MR");

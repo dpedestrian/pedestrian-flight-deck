@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crash;
 mod dashboard;
 mod fleetyards;
 mod game_log;
@@ -342,7 +343,7 @@ async fn wiki_version() -> Result<String, String> {
     wiki_lookup(wiki::version).await
 }
 
-/// Every place with a freight elevator or a loading dock, from the Star Citizen Wiki.
+/// Every station, city and outpost, from the Star Citizen Wiki.
 #[tauri::command]
 async fn wiki_places() -> Result<Vec<wiki::Place>, String> {
     wiki_lookup(wiki::places).await
@@ -393,7 +394,10 @@ fn show_in_explorer(_: &std::path::Path) {}
 fn emitter(app: AppHandle) -> impl Fn(Update) + Send + 'static {
     move |update| {
         let result = match update {
-            Update::Status(status) => app.emit("telemetry-status", status),
+            Update::Status(status) => {
+                crash::note_connected(status == "Connected");
+                app.emit("telemetry-status", status)
+            }
             Update::Frame(frame) => app.emit("telemetry-frame", frame),
         };
         if let Err(error) = result {
@@ -448,8 +452,35 @@ async fn trigger_action(
     result
 }
 
+/// How the deck's last run ended, if not normally: told once, for a notice.
+#[tauri::command]
+fn last_run() -> Option<crash::LastRun> {
+    crash::last_run()
+}
+
+/// Notes an error in the window's own code in the crash log.
+#[tauri::command]
+fn log_window_error(message: String) {
+    crash::note_window_error(&message);
+}
+
+/// Opens the folder with the crash log in File Explorer.
+#[tauri::command]
+async fn open_log_folder() -> Result<(), String> {
+    let folder = crash::folder().ok_or("Could not find the folder")?;
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer")
+        .arg(&folder)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Could not open the folder: {e}"))
+}
+
 fn main() {
     migrate::run(); // before the window opens, while the old WebView data is not in use
+    crash::start();
+    #[cfg(debug_assertions)]
+    crash::test_crash();
     tauri::Builder::default()
         .manage(Telemetry::default())
         .manage(Notices::default())
@@ -474,8 +505,16 @@ fn main() {
             wiki_contract,
             read_user_art,
             read_art_file,
-            open_art_folder
+            open_art_folder,
+            last_run,
+            log_window_error,
+            open_log_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Pedestrian Flight Deck");
+        .build(tauri::generate_context!())
+        .expect("error while starting Pedestrian Flight Deck")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                crash::closed();
+            }
+        });
 }

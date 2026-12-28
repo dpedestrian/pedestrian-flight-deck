@@ -32,8 +32,11 @@ const MAX_PAGES: u32 = 15;
 const PAUSE: Duration = Duration::from_millis(1100);
 const MAX_TEXT: usize = 80;
 const MAX_TITLE: usize = 200;
+/// Stations at a Lagrange point are up to some 40,000 km from it, and the points much further apart.
+const AT_POINT_M: f64 = 1e8;
 
-/// A place cargo can go to, as the window gets it. The position is in metres, in its star system.
+/// A station, city or outpost, as the window gets it. The position is in metres, in its star system.
+/// Without `elevator` and `dock` the wiki lists no cargo facility, which can also be a gap in the wiki.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Place {
     pub name: String,
@@ -41,9 +44,19 @@ pub struct Place {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// x and y from the centre of its planet or moon, or of the Lagrange point it is at, as the game's
+    /// log counts them; none if it is at neither. z is the same from there: all centres are at height 0.
+    pub local: Option<[f64; 2]>,
+    /// A city: its spaceport, where the cargo goes, is some kilometres from the wiki's one position.
+    pub city: bool,
     pub elevator: bool,
     pub dock: bool,
+    /// The largest hangar and landing pad listed there: "XS" to "XL".
+    pub hangar: Option<&'static str>,
+    pub pad: Option<&'static str>,
 }
+
+const SIZES: [&str; 5] = ["XS", "S", "M", "L", "XL"];
 
 /// What the wiki says of a kind of contract.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -90,6 +103,9 @@ struct RawPosition {
     system: String,
     #[serde(default)]
     hidden: bool,
+    #[serde(default, rename = "type")]
+    kind: String,
+    parent_uuid: Option<String>,
     x: f64,
     y: f64,
     z: f64,
@@ -154,20 +170,50 @@ pub fn version() -> Result<String, String> {
 
 fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> {
     let amenities: HashMap<String, Vec<Amenity>> = locations.into_iter().map(|l| (l.uuid, l.amenities)).collect();
+    let bodies: HashMap<String, (f64, f64, bool)> = positions
+        .iter()
+        .filter(|p| p.kind == "Planet" || p.kind == "Moon")
+        .map(|p| (p.uuid.clone(), (p.x, p.y, p.kind == "Planet")))
+        .collect();
+    // Not "HUR L5-A" and its like: travel markers beside a point, right at its station.
+    let points: Vec<(String, f64, f64)> = positions
+        .iter()
+        .filter(|p| p.kind == "LagrangePoint" && !p.name.contains('-'))
+        .map(|p| (p.system.clone(), p.x, p.y))
+        .collect();
+    // The wiki does not say which Lagrange point a station is at: the nearest, if it is near one.
+    let point = |p: &RawPosition| {
+        let far = |c: &(String, f64, f64)| (p.x - c.1).hypot(p.y - c.2);
+        let near = points.iter().filter(|c| c.0 == p.system).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        (far(near) < AT_POINT_M).then_some((near.1, near.2))
+    };
     positions
         .into_iter()
         .filter(|p| !p.hidden && [p.x, p.y, p.z].iter().all(|axis| axis.is_finite()))
         .filter_map(|p| {
-            let has = |name: &str| amenities.get(&p.uuid).is_some_and(|list| list.iter().any(|a| a.name.ends_with(name)));
+            let here = amenities.get(&p.uuid)?; // Else not one of PLACE_TYPES.
+            let has = |name: &str| here.iter().any(|a| a.name.ends_with(name));
             let (elevator, dock) = (has("Freight Elevator"), has("Loading Dock"));
-            // Only places with one of them: the rest take no cargo.
-            (elevator || dock).then_some(())?;
-            Some(Place { name: plain(&p.name)?, system: plain(&p.system)?, x: p.x, y: p.y, z: p.z, elevator, dock })
+            let largest = |what: &str| SIZES.into_iter().rev().find(|size| here.iter().any(|a| a.name == format!("{what} {size}")));
+            let body = p.parent_uuid.as_ref().and_then(|id| bodies.get(id));
+            Some(Place {
+                name: plain(&p.name)?,
+                system: plain(&p.system)?,
+                x: p.x,
+                y: p.y,
+                z: p.z,
+                local: body.map(|(x, y, _)| (*x, *y)).or_else(|| point(&p)).map(|(x, y)| [p.x - x, p.y - y]),
+                city: p.kind == "LandingZone" && body.is_some_and(|(_, _, planet)| *planet),
+                elevator,
+                dock,
+                hangar: largest("Hangar"),
+                pad: largest("Landing Pad"),
+            })
         })
         .collect()
 }
 
-/// Every place with a freight elevator or a loading dock: about ten requests.
+/// Every station, city and outpost: about ten requests.
 pub fn places() -> Result<Vec<Place>, String> {
     let agent = web::wiki_agent(TIMEOUT);
     let positions: Answer<Vec<RawPosition>> = answer(&get(&agent, "locations/positions")?)?;
@@ -318,20 +364,38 @@ mod tests {
 
     #[test]
     fn joins_stations_and_their_facilities() {
-        let at = |uuid: &str, name: &str, hidden| RawPosition { uuid: uuid.into(), name: name.into(), system: "pyro".into(), hidden, x: 1.0, y: 2.0, z: 3.0 };
+        let at = |uuid: &str, name: &str, hidden| RawPosition { uuid: uuid.into(), name: name.into(), system: "pyro".into(), hidden, kind: String::new(), parent_uuid: None, x: 1.0, y: 2.0, z: 3.0 };
         let with = |uuid: &str, names: &[&str]| RawLocation { uuid: uuid.into(), amenities: names.iter().map(|n| Amenity { name: (*n).into() }).collect() };
         let places = join(
             vec![at("a", "Station A", false), at("b", "Station B", false), at("c", "Clinic", false), at("d", "Hidden", true), at("e", "<= UNINITIALIZED =>", false)],
             vec![
                 with("a", &["Commodity Trading - Freight Elevator", "Commodity Trading - Loading Dock"]),
-                with("b", &["Commodity Trading - Freight Elevator", "Docking"]),
+                with("b", &["Commodity Trading - Freight Elevator", "Docking", "Hangar XL", "Landing Pad S", "Landing Pad L", "Landing Pad M"]),
                 with("c", &["Clinic"]),
                 with("d", &["Commodity Trading - Freight Elevator"]),
                 with("e", &["Commodity Trading - Freight Elevator"]),
             ],
         );
         let found: Vec<_> = places.iter().map(|p| (p.name.as_str(), p.elevator, p.dock)).collect();
-        assert_eq!(found, [("Station A", true, true), ("Station B", true, false)]);
+        assert_eq!(found, [("Station A", true, true), ("Station B", true, false), ("Clinic", false, false)]);
+        assert!(places.iter().all(|p| p.local.is_none() && !p.city));
+        assert_eq!((places[0].hangar, places[0].pad), (None, None));
+        assert_eq!((places[1].hangar, places[1].pad), (Some("XL"), Some("L")));
+
+        let of = |uuid: &str, kind: &str, x| RawPosition { kind: kind.into(), parent_uuid: Some("p".into()), x, ..at(uuid, uuid, false) };
+        let places = join(
+            vec![
+                RawPosition { hidden: true, ..of("p", "Planet", 10.0) },
+                RawPosition { parent_uuid: None, ..of("HUR L5", "LagrangePoint", 5e8) },
+                RawPosition { parent_uuid: None, ..of("HUR L5-A", "LagrangePoint", 5e8 - 7.0) },
+                of("city", "LandingZone", 13.0),
+                RawPosition { y: 6.0, ..of("post", "Outpost", 13.0) },
+                RawPosition { parent_uuid: None, ..of("station", "Manmade", 5e8 - 7.0) },
+            ],
+            vec![with("city", &[]), with("post", &[]), with("station", &[])],
+        );
+        let found: Vec<_> = places.iter().map(|p| (p.name.as_str(), p.local, p.city)).collect();
+        assert_eq!(found, [("city", Some([3.0, 0.0]), true), ("post", Some([3.0, 4.0]), false), ("station", Some([-7.0, 0.0]), false)]);
     }
 
     #[test]
@@ -358,7 +422,13 @@ mod tests {
         let places = places().unwrap();
         let gaslight = places.iter().find(|p| p.name == "Gaslight").unwrap();
         assert!(gaslight.elevator && gaslight.dock && gaslight.system == "pyro");
+        assert_eq!((gaslight.hangar, gaslight.pad), (Some("L"), Some("M")));
         assert!(places.iter().any(|p| p.name == "Patch City" && !p.dock));
+        let area18 = places.iter().find(|p| p.name == "Area18").unwrap();
+        assert!(area18.city && area18.local.is_some(), "{area18:?}");
+        let high_course = places.iter().find(|p| p.name.starts_with("HUR-L5")).unwrap();
+        assert!(high_course.local.is_some_and(|[x, _]| x.abs() > 1e5), "{high_course:?}");
+        assert!(places.iter().any(|p| p.name == "Brio's Breaker Yard"));
         println!("{} places", places.len());
     }
 }

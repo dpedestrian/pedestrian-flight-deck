@@ -40,6 +40,8 @@ pub struct DashboardFrame {
     pub operator_mode: Option<&'static str>,
     pub balance: Option<i64>,
     pub location: Option<String>,
+    /// The star system, the body and so on down to `location`, for the route planner's start.
+    pub location_within: Vec<String>,
     pub armistice_zone: bool,
     /// The player's health. The vehicle's is in `ship`.
     pub health: Option<u8>,
@@ -280,6 +282,9 @@ impl DashboardFrame {
             location: location
                 .and_then(|l| l.hierarchy.last()) // Outermost first, so the last is the most local.
                 .map(|name| name.display_name.clone()),
+            location_within: location
+                .map(|l| l.hierarchy.iter().map(|name| name.display_name.clone()).collect())
+                .unwrap_or_default(),
             armistice_zone: location.is_some_and(|l| l.armistice_zone),
             health: vitals.and_then(|v| v.health.as_ref()).and_then(gauge),
             oxygen: vitals.and_then(|v| v.oxygen.as_ref()).and_then(gauge),

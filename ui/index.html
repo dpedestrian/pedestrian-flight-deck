@@ -51,6 +51,7 @@
   </header>
 
   <p id="link-problem" role="status" hidden></p>
+  <div id="crash-note" role="status" hidden><span><span id="crash-text"></span> Nothing was sent. You can attach the log to a bug report.</span> <button type="button" id="crash-open">Open log folder</button> <button type="button" id="crash-dismiss">Dismiss</button></div>
   <!-- For screen readers: a critical reading, warning, event or alert as it starts (app.js). -->
   <p id="announcer" class="visually-hidden" role="alert"></p>
   <form id="connect" class="panel">
@@ -78,6 +79,8 @@
     <span id="mission-title"></span>
     <span id="mission-objective"></span>
     <dl id="mission-values"></dl>
+    <span id="coming-up" role="status" hidden></span>
+    <span id="next-stop" hidden></span>
     <button type="button" id="contracts" hidden>Contracts <span id="contracts-count"></span></button>
   </section>
 
@@ -293,9 +296,11 @@
       </fieldset>
       <p class="note">The colours for ready, warning and danger. Critical readings also blink, and the header names them.</p>
       <label class="check"><input type="checkbox" id="fleetyards-lookup"> Look up ship cargo grids on FleetYards.net</label>
-      <p class="note">For the cargo plan in the Contracts window: checks whether the ticked contracts' boxes fit your ship. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. FleetYards' grid data comes from the game files.</p>
+      <p class="note">For the Route view in the Contracts window: checks whether the ticked contracts' boxes fit your ship, keeps the route within what it holds, and shows the ship's docking size. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. FleetYards' grid data comes from the game files.</p>
       <label class="check"><input type="checkbox" id="wiki-lookup"> Look up contracts and stations on the Star Citizen Wiki</label>
-      <p class="note">Shows who a contract is for, its reputation, what to bring, and which stations have a freight elevator or loading dock. The deck sends the id of each kind of contract you have (the same for every player), or its title if the wiki lacks that id, to api.star-citizen.wiki, a community site, and downloads its list of stations. It keeps them, and asks for a new game version at most once a day. Like any web request, the wiki also sees your IP address. Nothing else is sent. The wiki's data comes from the game files.</p>
+      <p class="note">Shows who a contract is for, its reputation, what to bring, and which stations have a freight elevator or loading dock, and their hangar or landing pad size. Also plans the shortest route for the contracts you tick, which the deck works out on this PC. The deck sends the id of each kind of contract in the list (the same for every player), or its title if the wiki lacks that id, to api.star-citizen.wiki, a community site, and downloads its list of stations. It keeps them, and asks for a new game version at most once a day. Like any web request, the wiki also sees your IP address. Nothing else is sent. The wiki's data comes from the game files.</p>
+      <label class="check"><input type="checkbox" id="next-stop-on"> Show the next stop of a planned route</label>
+      <p class="note">A quiet line beside the Contracts button, only while a route is planned.</p>
     </section>
     <section id="pane-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <label class="check"><input type="checkbox" id="red-alert-on"> Red alert</label>
@@ -331,14 +336,23 @@
       <p><button type="button" id="release-check">Check for a new version</button> <span id="release-result" role="status"></span></p>
       <label class="check"><input type="checkbox" id="release-daily"> Check once a day, when the deck starts</label>
       <p class="note">Asks GitHub for this project's version numbers and tells you if there is a newer one. The daily check puts a dot on the Settings button. The deck never downloads or installs it: get it from the address above. GitHub sees your IP address and the app's name; nothing else is sent.</p>
+      <p><button type="button" id="log-open">Open log folder</button> <span id="log-problem" class="note" role="status"></span></p>
+      <p class="note">If the deck crashes or has an error, it writes a short log there. It stays on this PC. If nothing went wrong, there is no log.</p>
       <p class="note">When you report a bug, give the version shown above. The licences of the parts the deck is built from are next to the app, in LICENSE.txt and the licenses folder.</p>
     </section>
     <form method="dialog"><button type="button" id="settings-reset">Reset settings</button> <button class="primary">Done</button></form>
   </dialog>
   <dialog id="contracts-dialog" aria-labelledby="contracts-title">
     <h2 id="contracts-title">Contracts</h2>
-    <ul id="contracts-list"></ul>
-    <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
+    <div id="contracts-tabs" role="tablist" aria-label="Contracts">
+      <button type="button" role="tab" id="tab-list" aria-controls="pane-list" aria-selected="true">Contracts</button>
+      <button type="button" role="tab" id="tab-route" aria-controls="pane-route" aria-selected="false" tabindex="-1">Route</button>
+    </div>
+    <section id="pane-list" role="tabpanel" aria-labelledby="tab-list"><ul id="contracts-list"></ul></section>
+    <section id="pane-route" role="tabpanel" aria-labelledby="tab-route" hidden>
+      <div id="route-view"></div>
+      <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
+    </section>
     <p id="contracts-source" class="note"></p>
     <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary" id="contracts-done">Done</button></form>
   </dialog>
@@ -376,6 +390,7 @@
   <script src="callouts.js"></script>
   <script src="cargo.js"></script>
   <script src="contracts.js"></script>
+  <script src="route.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

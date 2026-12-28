@@ -4,6 +4,20 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
+// Errors in this page do not end the deck, but can stop a panel: each kind goes into the crash log once.
+const errorsNoted = new Set();
+function noteError(error, message = String(error)) {
+  // The first lines of the stack, without the page's own address.
+  const stack = String(error?.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line)).slice(0, 4)
+    .map((line) => line.trim().replaceAll(`${location.origin}/`, '')).join(' ');
+  const text = `${message} ${stack}`.trim();
+  if (errorsNoted.size >= 20 || errorsNoted.has(text)) return;
+  errorsNoted.add(text);
+  invoke('log_window_error', { message: text }).catch(() => {});
+}
+addEventListener('error', (e) => noteError(e.error, `${e.message} (${String(e.filename).split('/').at(-1)}:${e.lineno})`));
+addEventListener('unhandledrejection', (e) => noteError(e.reason));
+
 const NO_DATA = '—';
 const HOLD_MS = 1000;
 const PINS_KEY = 'pinned-actions';
@@ -67,12 +81,32 @@ const radiationLevel = above([0.3, 0.7, 1.5]);
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 const setData = (node, key, value) => { if (node.dataset[key] !== value) node.dataset[key] = value; };
 const setHidden = (node, hidden) => { if (node.hidden !== hidden) node.hidden = hidden; };
+// A list is not rebuilt while the player types a number in it or has one of its menus open: that would
+// throw away what is typed. It is drawn as soon as they are done.
+const heldDraws = new Map(); // container -> its newest redraw
+let heldTimer = null;
+function stillEntering(container) {
+  const node = document.activeElement;
+  if (!container.contains(node)) return false;
+  if (node.matches('input[type="number"]')) return node.value !== node.defaultValue;
+  return node.matches('select') && CSS.supports('selector(:open)') && node.matches(':open');
+}
+function drawHeld() {
+  heldTimer = null;
+  for (const draw of [...heldDraws.values()]) draw();
+}
 /**
  * Runs `rebuild`, which redraws `container` from scratch, and puts the keyboard focus back on the
  * new control with the same data-focus key as the one that had it. If that control is gone (a
  * dismissed contract) or disabled, the focus goes to `fallback(key)`, so it is never lost to the page.
  */
 function keepFocus(container, rebuild, fallback = null) {
+  if (stillEntering(container)) {
+    heldDraws.set(container, () => keepFocus(container, rebuild, fallback));
+    heldTimer ??= setTimeout(drawHeld, 500);
+    return;
+  }
+  heldDraws.delete(container);
   const had = container.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
   rebuild();
   if (had === undefined || container.contains(document.activeElement)) return;
@@ -168,9 +202,10 @@ function addBar(parentId, iconName, label, read, level, { ticks = [], eta } = {}
  * breaks the line, and the line is hidden while the value has no reading. The scale fits the minute shown, but
  * spans at least `minSpan`, so a steady value is a flat line and not magnified noise; with
  * `zero`, 0 is always in range and drawn as a dotted line. The scale never starts below `floor`;
+ * With `at`, which turns a value into 0 to 100, the scale is fixed instead: 50 is the dotted zero line.
  * `onScale` gets its ends, (low, high), at each redraw, or (null, null) while there is no line.
  */
-function addTrend(parent, before, read, { minSpan, zero = false, floor = -Infinity, onScale = null }) {
+function addTrend(parent, before, read, { minSpan = 0, zero = false, floor = -Infinity, at = null, onScale = null }) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'trend');
   svg.setAttribute('viewBox', `0 0 ${TREND_SAMPLES - 1} 20`);
@@ -206,7 +241,7 @@ function addTrend(parent, before, read, { minSpan, zero = false, floor = -Infini
     const middle = (low + high) / 2;
     low = Math.max(floor, middle - span / 2);
     onScale?.(low, low + span);
-    const y = (v) => (1 + 18 * (1 - (v - low) / span)).toFixed(1);
+    const y = (v) => (1 + 18 * (1 - (at ? at(v) / 100 : (v - low) / span))).toFixed(1);
     const start = TREND_SAMPLES - samples.length;
     let d = '';
     let pen = 'M';
@@ -410,7 +445,24 @@ addHistogram(addValue('server-stats', null, 'FPS', (f) => or(stats(f)?.server_fp
 addValue('server-stats', null, 'Slowest', (f) => or(stats(f)?.server_slowest_frame_ms, milliseconds));
 addValue('server-stats', null, 'Ping', (f) => or(stats(f)?.ping_ms, (v) => `${whole(v)} ms`));
 addValue('server-stats', null, 'Loss', (f) => or(stats(f)?.packet_loss_percent, (v) => `${one(v)}%`));
-addValue('server-stats', null, 'Shard', (f) => stats(f)?.shard);
+const shardValue = addValue('server-stats', null, 'Shard', (f) => stats(f)?.shard).closest('div').querySelector('dd');
+
+// A new shard is lit for a while, because what was left on the old one is not there. Only a different
+// ID counts: it can go missing on the way, and the first one has nothing to differ from.
+const SHARD_LIT_MS = 15_000;
+let lastShard = null;
+let shardTimer = 0;
+updaters.push((f) => {
+  const shard = stats(f)?.shard;
+  if (!shard || deckWaiting || shard === lastShard) return;
+  if (lastShard) {
+    shardValue.title = `Changed from ${lastShard}`;
+    setData(shardValue, 'changed', 'on');
+    clearTimeout(shardTimer);
+    shardTimer = setTimeout(() => setData(shardValue, 'changed', ''), SHARD_LIT_MS);
+  }
+  lastShard = shard;
+});
 
 // On foot and EVA
 
@@ -491,10 +543,16 @@ let shownHeight = null; // Above ground, 0 when landed (heightWatch in callouts.
 const aboveGround = addValue('flight-values', null, 'Above ground', () => or(shownHeight, metres))
   .parentElement.nextElementSibling;
 addTrend(aboveGround.parentElement, aboveGround, () => shownHeight, { minSpan: 20 });
+// Where a vertical speed stands on a fixed scale of 0 to 100, with 0 m/s at 50. Tighter towards the ends,
+// as on an aircraft's instrument, so a landing's small rates have the most room. The recordings' fastest
+// descents were near 90 m/s.
+const VSI_TOP = 100; // m/s
+const vsiAt = (rate) => 50 + 50 * Math.sign(rate) * Math.sqrt(Math.min(1, Math.abs(rate) / VSI_TOP));
 const verticalSpeed = addValue('flight-values', null, 'Vertical speed',
   (f) => or(f.ship?.vertical_speed_ms, (v) => `${one(v)} m/s`), () => (ground.sink ? 'warning' : ''))
   .parentElement.nextElementSibling;
-addTrend(verticalSpeed.parentElement, verticalSpeed, (f) => f.ship?.vertical_speed_ms, { minSpan: 4, zero: true });
+addTrend(verticalSpeed.parentElement, verticalSpeed, (f) => f.ship?.vertical_speed_ms, { zero: true, at: vsiAt });
+verticalSpeed.classList.add('steady'); // Or the line beside it would stretch as the digits change.
 addValue('flight-values', null, 'G-force (peak)',
   (f) => or(f.ship?.g_force, (v) => `${one(v)} (${or(f.ship.g_peak, one)})`));
 
@@ -512,13 +570,9 @@ addValue('low-values', null, 'G (peak)', (f) => or(f.ship?.g_force, (v) => `${on
     tick.style.bottom = `${part * 100}%`;
     return [element('span', tick), part];
   });
-  // Tighter towards the ends, as on an aircraft's instrument, so a landing's small rates have the
-  // most room. The recordings' fastest descents were near 90 m/s.
   const vsi = $('low-vsi');
   const vsiRate = vsi.querySelector('.rate');
   const vsiMark = vsi.querySelector('.mark');
-  const VSI_TOP = 100; // m/s
-  const vsiAt = (rate) => 50 + 50 * Math.sign(rate) * Math.sqrt(Math.min(1, Math.abs(rate) / VSI_TOP));
   for (const rate of [100, 25, 5, 0, -5, -25, -100]) {
     const tick = element('b', vsi);
     tick.style.bottom = `${vsiAt(rate)}%`;
@@ -630,7 +684,7 @@ const THEMES = ['blue', 'yellow', 'green', 'amber', 'teal', 'contrast', 'dark', 
 const ALERT_COLOURS = ['standard', 'redgreen', 'blueyellow'];
 const MAKER_THEMES = { ANVL: 'green', DRAK: 'amber', MISC: 'yellow', ARGO: 'yellow', AEGS: 'teal', RSI: 'blue', ORIG: 'blue', CRUS: 'blue' };
 const SETTING_DEFAULTS = {
-  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, wiki: false, releaseCheck: false, speedUnit: 'ms',
+  autoConnect: false, gameLine: true, redAlert: true, hitFlash: true, fleetyards: false, wiki: false, nextStop: true, releaseCheck: false, speedUnit: 'ms',
   theme: 'blue', alertColours: 'standard', themeFollowsShip: false, themeKeepsShip: false, tintOwnBackgrounds: false,
 };
 const SETTING_CHOICES = { speedUnit: Object.keys(SPEED_UNITS), theme: THEMES, alertColours: ALERT_COLOURS };
@@ -1376,7 +1430,7 @@ const CONTRACTS_KEY = 'contracts';
 const ENDED_KEEP_MS = 60 * 60 * 1000; // An ended contract stays listed for an hour.
 const STALE_MS = 3 * 24 * 60 * 60 * 1000; // No news for three days: the game has surely dropped it.
 const OBJECTIVE_STATES = ['active', 'complete', 'withdrawn'];
-const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_place', 'objective_done', 'part_delivered'];
+const CONTRACT_KINDS = ['contract_accepted', 'contract_kind', 'contract_ended', 'contracts_active', 'objective', 'objective_place', 'objective_done', 'part_delivered', 'pickup_begun', 'cargo_ordered'];
 // Outcomes the deck gives itself: the game had dropped the contract without a word.
 const GONE = 'gone';
 const savedContracts = () => {
@@ -1412,8 +1466,16 @@ let learnedPlaces = (() => {
     return [];
   }
 })();
-let lastPlace = { name: null, at: 0 };
-watchers.push((frame) => { if (frame.source === 'LIVE') lastPlace = { name: frame.location ?? null, at: Date.now() }; });
+let lastPlace = { name: null, at: 0, within: [] };
+watchers.push((frame) => {
+  if (frame.source !== 'LIVE') return;
+  lastPlace = { name: frame.location ?? null, at: Date.now(), within: frame.location_within ?? [] };
+  if (cargoOrder && leftFor(cargoOrder.within, lastPlace.within)) {
+    cargoOrder = null;
+    drawContracts();
+  }
+  noteWhere(lastPlace.within);
+});
 function learnPlace(position, name, near) {
   if (!contractsSaved || !goodPosition(position) || !name) return;
   const known = placeAt(position, learnedPlaces);
@@ -1446,6 +1508,10 @@ function noteContract(notice) {
     noteActiveContracts(notice);
     return;
   }
+  if (notice.kind === 'cargo_ordered') {
+    if (Number.isFinite(at)) noteOrder(at);
+    return;
+  }
   if (!Number.isFinite(at) || typeof notice.mission !== 'string') return;
   if (notice.kind === 'contract_kind') {
     contractKinds[notice.mission] = notice.definition; // Comes before the contract's own notice.
@@ -1454,17 +1520,18 @@ function noteContract(notice) {
   if (notice.kind === 'objective_place') {
     // Made-up places never reach the player's own list, nor a place that a late mock notice brings.
     if (contractsSaved && notice.mission.startsWith('mock-')) return;
-    (markedPlaces[notice.mission] ??= {})[notice.objective] = { x: notice.x, y: notice.y, z: notice.z };
+    (markedPlaces[notice.mission] ??= {})[notice.objective] = { x: notice.x, y: notice.y, z: notice.z, zone: notice.zone };
     if (contracts[notice.mission]) saveContracts();
     return;
   }
   // The game's own messages have no title: news only for a contract the deck knows.
-  const untitled = notice.kind === 'objective_done' || notice.kind === 'part_delivered' || (notice.kind === 'contract_ended' && !notice.title);
+  const untitled = notice.kind === 'objective_done' || notice.kind === 'part_delivered' || notice.kind === 'pickup_begun' || (notice.kind === 'contract_ended' && !notice.title);
   if (untitled && !contracts[notice.mission]) return;
   // A made-up notice from mock data, still on its way when the player switched to the game.
   if (contractsSaved && notice.mission.startsWith('mock-')) return;
   const c = contracts[notice.mission] ??= { title: '', at, accepted: at, ended: null, objectives: {} };
   c.at = Math.max(c.at, at);
+  if (notice.kind === 'pickup_begun' || notice.kind === 'objective_done') addToOrder(notice.mission, notice.objective, at);
   if (notice.kind === 'contract_accepted') {
     c.title = notice.title;
     // Comes again at each login for a contract that is still active: it keeps the time it was taken.
@@ -1486,16 +1553,83 @@ function noteContract(notice) {
       c.objectives[notice.objective] = { text: notice.text, state: notice.state, at, first: before?.first ?? at };
     } else if (at >= o.at) Object.assign(o, { text: notice.text, state: notice.state, at });
   } else if (notice.kind === 'objective_done') {
-    finishObjective(c, notice.objective, at);
+    finishObjective(notice.mission, notice.objective, at);
     // A pickup finished just now is where the player is, as closely as the game says.
     const here = Math.abs(Date.now() - at) < 15_000 && Math.abs(lastPlace.at - at) < 15_000 ? lastPlace.name : null;
     if (notice.objective.startsWith('pickup_') && here && !/ System$/.test(here)) {
       learnPlace(markedPlaces[notice.mission]?.[notice.objective], here, true);
     }
+  } else if (notice.kind === 'pickup_begun') {
+    c.called = { ...c.called, [notice.objective]: Math.max(c.called?.[notice.objective] ?? 0, at) };
   } else if (notice.kind === 'part_delivered') {
     c.parts = { ...c.parts, [notice.objective]: Math.max(c.parts?.[notice.objective] ?? 0, at) };
   }
   saveContracts();
+}
+// The last cargo ordered at a freight elevator. The log does not say what was ordered, but names each
+// contract it is for within seconds, before the platform is up. If it names none, neither does the deck.
+const ORDER_NAMED_MS = 10_000;
+const ORDER_KEEP_MS = 30 * 60 * 1000;
+let cargoOrder = null; // { at, within, found: [mission id] }, until the next order or the player leaves the place.
+let orderTimers = [];
+/** Whether the player went from one place to another (both outermost first), not just to another room of
+ *  the same station. The first two names can be the star system and the planet. */
+const leftFor = (from, to) => from.length > 0 && to.length > 0 && !to.includes(from.at(-1)) && from.indexOf(to.at(-1)) < 2;
+function noteOrder(at) {
+  orderTimers.forEach(clearTimeout);
+  cargoOrder = { at, within: lastPlace.within, found: [] };
+  // The log is read once a second.
+  orderTimers = [ORDER_NAMED_MS + 2000, ORDER_KEEP_MS + 1000].map((ms) => setTimeout(drawContracts, ms));
+  drawContracts();
+}
+function addToOrder(id, objective, at) {
+  if (!cargoOrder || !objective.startsWith('pickup_') || at < cargoOrder.at || at - cargoOrder.at > ORDER_NAMED_MS) return;
+  if (!cargoOrder.found.includes(id)) cargoOrder.found.push(id);
+}
+const goodsOf = (stops) => [...new Set(stops.drops.map((s) => s.load?.commodity).filter(Boolean))];
+/** What the ordered cargo is, or null if there is nothing to say: { found: [{ c, text }], mixed }. */
+function comingUp() {
+  const age = cargoOrder ? Date.now() - cargoOrder.at : Infinity;
+  if (age > ORDER_KEEP_MS) return null;
+  const found = cargoOrder.found.map((id) => contracts[id]).filter((c) => c && !c.ended).map((c) => {
+    const stops = stopsOf(c);
+    const to = [...new Set(stops.drops.filter((s) => s.state === 'active').map((s) => (s.place ? placeWords(s.place) : 'place not known')))];
+    return { c, goods: goodsOf(stops), text: `${goodsOf(stops).join(', ') || 'cargo'}${to.length ? ` → ${to.join(' + ')}` : ''}` };
+  });
+  if (found.length) {
+    const goods = found.flatMap((f) => f.goods);
+    return { found, mixed: new Set(goods).size < goods.length };
+  }
+  if (cargoOrder.found.length || age < ORDER_NAMED_MS + 1500) return null;
+  // Perhaps the player's own goods. Worth a word only where a contract has a pickup.
+  const here = [lastPlace.name, hereNow() ? where.place.name : null].filter(Boolean).map(plainName);
+  const maybe = listedContracts().some(([, c]) => !c.ended && isCargoContract(c)
+    && stopsOf(c).pickups.some((s) => s.place && here.includes(plainName(s.place.name))));
+  return maybe ? { found, mixed: false } : null;
+}
+function drawOrder(parent, order) {
+  parent.append('Coming up: ');
+  if (order.found.length === 0) parent.append('contract not known');
+  order.found.forEach(({ c, text }, i) => {
+    if (i) parent.append(', ');
+    drawLetter(parent, c);
+    parent.append(text);
+  });
+}
+const MIXED = 'Same goods for more than one contract: the deck cannot tell which box is whose.';
+function drawComingUp() {
+  const order = comingUp();
+  const node = $('coming-up');
+  setHidden(node, !order);
+  const key = JSON.stringify(order && [order.mixed, order.found.map(({ c, text }) => [c.letter, text])]);
+  if (node.dataset.key === key) return;
+  node.dataset.key = key;
+  node.replaceChildren();
+  node.title = '';
+  if (!order) return;
+  drawOrder(node, order);
+  node.title = order.found.length === 0 ? 'The game\'s log did not name a contract for the cargo you ordered. It may be your own.'
+    : `The cargo you ordered last, by the game's log:\n${order.found.map(({ c, text }) => `${c.letter ?? '–'}: ${text} (${titleOf(c)})`).join('\n')}${order.mixed ? `\n${MIXED}` : ''}`;
 }
 // What the telemetry says of a tracked contract's top objective is kept with the contract, since the
 // game's log announces only some objectives and the telemetry goes silent once another is tracked.
@@ -1532,8 +1666,10 @@ function followTop(id, text, completed) {
   lastTop = { id, text, completed };
 }
 // The game's own message that an objective is done has only an id. Its text is the one announced under
-// that id, or the only drop-off the telemetry told of, or else just what kind of objective it was.
-function finishObjective(c, objective, at) {
+// that id, or what the telemetry told of a drop-off at the same place or of the contract's only one, or
+// else just what kind of objective it was.
+function finishObjective(id, objective, at) {
+  const c = contracts[id];
   const o = c.objectives[objective];
   if (o) {
     if (at >= o.at && o.state === 'active') Object.assign(o, { state: 'complete', at });
@@ -1541,7 +1677,11 @@ function finishObjective(c, objective, at) {
   }
   const what = objective.startsWith('pickup_') ? 'Pick up the cargo' : objective.startsWith('dropoff_') ? 'Deliver the cargo' : null;
   if (!what) return;
-  const told = what.startsWith('Deliver') ? Object.entries(c.objectives).filter(([key, t]) => key.startsWith(TOLD) && parseDelivery(t.text)) : [];
+  const places = { ...c.places, ...markedPlaces[id] };
+  const only = [...Object.keys(places), ...Object.keys(c.objectives)].every((key) => !key.startsWith('dropoff_') || key === objective);
+  const place = stopsOf({ ...c, places }).drops.find((d) => d.key === objective)?.place;
+  const fits = (text) => only || (place && !place.either && plainName(place.name) === plainName(splitPlace(parseDelivery(text).to).name));
+  const told = what.startsWith('Deliver') ? Object.entries(c.objectives).filter(([key, t]) => key.startsWith(TOLD) && parseDelivery(t.text) && fits(t.text)) : [];
   // The telemetry and the log tell of the same moment, in either order and a little apart.
   const justDone = told.filter(([, t]) => t.state === 'complete' && Math.abs(t.at - at) < 30_000);
   const open = told.filter(([, t]) => t.state === 'active' && t.at <= at + 5_000);
@@ -1555,12 +1695,15 @@ const TOLD_LAG_MS = 2000; // The telemetry tells of the same delivery a little a
 function partsOf(c) {
   const stale = new Set();
   let unknown = false;
+  const { drops } = stopsOf(c);
   for (const [objective, at] of Object.entries(c.parts ?? {})) {
     if (!Number.isFinite(at)) continue;
     const own = c.objectives[objective];
     const told = own ? [] : Object.entries(c.objectives).filter(([key, o]) => key.startsWith(TOLD) && o.state === 'active' && parseDelivery(o.text));
-    const [key, o] = own ? [objective, own] : told.length === 1 ? told[0] : [];
-    // Two drop-offs told of, and no way to say which: nothing is missing if one was told of just now.
+    const stop = drops.find((d) => d.key === objective);
+    const fit = told.filter(([key]) => !stop || stop.textKey === key);
+    const [key, o] = own ? [objective, own] : fit.length === 1 ? fit[0] : [];
+    // No way to say which drop-off it was: nothing is missing if one was told of just now.
     if (!o) unknown ||= !told.some(([, t]) => at <= t.at + TOLD_LAG_MS);
     else if (o.state === 'active' && at > o.at + TOLD_LAG_MS) stale.add(key);
   }
@@ -1579,6 +1722,31 @@ function noteActiveContracts(notice) {
   }
   saveContracts();
 }
+// Hauling contracts often have the same title, so each has a letter while it is listed: the first free
+// one, in the order they were taken.
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+function giveLetters() {
+  const all = Object.values(contracts).sort((a, b) => a.accepted - b.accepted);
+  const used = new Set();
+  for (const c of all) {
+    if (!LETTERS.includes(c.letter || '?') || used.has(c.letter)) delete c.letter;
+    else used.add(c.letter);
+  }
+  for (const c of all) {
+    if (c.letter || c.ended || !isCargoContract(c)) continue;
+    c.letter = [...LETTERS].find((l) => !used.has(l));
+    if (!c.letter) return;
+    used.add(c.letter);
+  }
+}
+function drawLetter(parent, c) {
+  if (!c.letter) return;
+  const node = element('span', parent, c.letter);
+  node.className = 'letter';
+  node.title = `Contract ${c.letter}: ${titleOf(c)}`;
+  node.setAttribute('role', 'img');
+  node.setAttribute('aria-label', `Contract ${c.letter}`);
+}
 let contractsTimer;
 function saveContracts() {
   // A log read from its start brings many notices at once: save and draw once they stop.
@@ -1588,10 +1756,12 @@ function saveContracts() {
     for (const [id, c] of Object.entries(contracts)) {
       if (markedPlaces[id]) c.places = { ...c.places, ...markedPlaces[id] };
       if (contractKinds[id]) c.definition = contractKinds[id];
+      c.about = wikiContract(c) ?? c.about;
       // A drop-off the game names tells the name of its place.
       for (const [key, o] of Object.entries(c.objectives)) learnPlace(c.places?.[key], parseDelivery(o.text)?.to, false);
       if (c.ended ? now - c.ended.at >= ENDED_KEEP_MS : now - c.at >= STALE_MS) delete contracts[id];
     }
+    giveLetters();
     if (contractsSaved) store(CONTRACTS_KEY, JSON.stringify(contracts));
     drawContracts();
   }, 150);
@@ -1659,7 +1829,7 @@ let lookingUp = null;
 // wiki has a new game version, which is asked at most once a day. Only for the player's own contracts,
 // never for mock data or a replay.
 const WIKI_KEY = 'wiki';
-const WIKI_FORMAT = 2; // Raised when the deck asks for more: answers kept in an older format are asked for again.
+const WIKI_FORMAT = 6; // Raised when the deck asks for more: answers kept in an older format are asked for again.
 const WIKI_CHECK_MS = 24 * 60 * 60 * 1000;
 const WIKI_RETRY_MS = 60 * 60 * 1000;
 const WIKI_PAUSE_MS = 1100; // The wiki allows 60 requests a minute.
@@ -1671,16 +1841,20 @@ let wiki = (() => {
   return good ? saved : { format: WIKI_FORMAT, version: null, at: 0, places: [], contracts: {} };
 })();
 let wikiBusy = false;
-let wikiTried = 0; // When it last failed: tried again after an hour, or when the setting is turned on.
+let wikiTried = 0; // When it could not be reached: tried again after an hour, or when the setting is turned on.
+const wikiFailed = {}; // When it last had no usable answer for one kind of contract, by definition.
+const WIKI_FAILS_MAX = 2; // This many in a row: it is the wiki, not the contract.
 const wikiOn = () => settings.wiki && contractsSaved;
-const wikiContract = (c) => (wikiOn() && c.definition ? wiki.contracts[c.definition] ?? null : null);
-/** The active contracts that the wiki has not been asked about. */
-const wikiMissing = () => listedContracts().map(([, c]) => c).filter((c) => !c.ended && c.definition && c.title && !(c.definition in wiki.contracts));
+/** What the wiki says of a contract. Each keeps its own copy (saveContracts), so a finished one still shows
+ *  it once the wiki has a new game version. */
+const wikiContract = (c) => (wikiOn() ? wiki.contracts[c.definition] ?? c.about ?? null : null);
+/** The listed contracts, finished ones too, that the wiki has not been asked about. */
+const wikiMissing = () => listedContracts().map(([, c]) => c).filter((c) => c.definition && c.title && !c.about && !(c.definition in wiki.contracts)
+  && !(Date.now() - wikiFailed[c.definition] < WIKI_RETRY_MS));
 
 async function askWiki() {
   if (!wikiOn() || wikiBusy || Date.now() - wikiTried < WIKI_RETRY_MS) return;
-  const active = listedContracts().some(([, c]) => !c.ended);
-  if (!active || (Date.now() - wiki.at < WIKI_CHECK_MS && wikiMissing().length === 0)) return;
+  if (listedContracts().length === 0 || (Date.now() - wiki.at < WIKI_CHECK_MS && wikiMissing().length === 0)) return;
   wikiBusy = true;
   drawWikiNote();
   const keep = () => store(WIKI_KEY, JSON.stringify(wiki));
@@ -1692,14 +1866,26 @@ async function askWiki() {
       keep();
       drawContracts();
     }
+    let fails = 0;
     for (let next = wikiMissing()[0]; next && wikiOn(); next = wikiMissing()[0]) {
-      wiki.contracts[next.definition] = await invoke('wiki_contract', { definition: next.definition, title: next.title });
+      try {
+        wiki.contracts[next.definition] = await invoke('wiki_contract', { definition: next.definition, title: next.title });
+        fails = 0;
+      } catch (error) {
+        wikiFailed[next.definition] = Date.now();
+        fails += 1;
+        if (fails >= WIKI_FAILS_MAX) throw error;
+        console.error('Wiki lookup of a contract failed', error);
+        await new Promise((done) => { setTimeout(done, WIKI_PAUSE_MS); });
+        continue;
+      }
       const all = Object.entries(wiki.contracts);
       if (all.length > WIKI_CONTRACTS_MAX) wiki.contracts = Object.fromEntries(all.slice(-WIKI_CONTRACTS_MAX));
       keep();
-      drawContracts();
+      saveContracts();
       await new Promise((done) => { setTimeout(done, WIKI_PAUSE_MS); });
     }
+    wikiTried = 0;
   } catch (error) {
     wikiTried = Date.now();
     console.error('Wiki lookup failed', error);
@@ -1711,11 +1897,14 @@ async function askWiki() {
 function drawWikiNote() {
   const note = $('contracts-source');
   setHidden(note, !contractsSaved);
+  const inRoute = !$('pane-route').hidden;
   const version = wiki.version?.split('-')[0];
+  const silent = listedContracts().filter(([, c]) => !c.about && Date.now() - wikiFailed[c.definition] < WIKI_RETRY_MS).length;
   setText(note, !settings.wiki ? 'For each contract\'s company, reputation and station facilities, turn on the Star Citizen Wiki lookup in Settings › General.'
     : wikiBusy && !version ? 'Asking the Star Citizen Wiki…'
-    : wikiTried ? `The Star Citizen Wiki could not be reached at ${clock.format(wikiTried)}. The deck tries again after an hour.${version ? ` Details shown are for game version ${version}.` : ''}`
-    : version ? `Company, reputation and facilities: Star Citizen Wiki (api.star-citizen.wiki), for game version ${version}. Facilities are listed for trading.`
+    : Date.now() - wikiTried < WIKI_RETRY_MS ? `The Star Citizen Wiki could not be reached at ${clock.format(wikiTried)}. The deck tries again after an hour.${version ? ` Details shown are for game version ${version}.` : ''}`
+    : silent ? `The Star Citizen Wiki gave no usable answer for ${plural(silent, 'contract')}. The deck asks again after an hour.`
+    : version ? `${inRoute ? 'Distances (straight lines), reputation' : 'Company, reputation'}, facilities and some station names: Star Citizen Wiki (api.star-citizen.wiki), for game version ${version}. Facilities are listed for trading.`
     : '');
 }
 
@@ -1728,7 +1917,7 @@ function noteShip(frame, waiting) {
       shipsSeen[cls] = { name: ship.name, manufacturer: ship.manufacturer ?? '', at: Date.now() };
       store(SHIPS_KEY, JSON.stringify(shipsSeen));
     }
-    if ($('contracts-dialog').open) drawPlan();
+    drawContracts();
   }
 }
 // The ships to plan for: the one the player is in, then the ones flown before, newest first.
@@ -1775,6 +1964,447 @@ function cargoOf(id, c) {
   };
 }
 
+// ---- The Route view (route.js finds the order): the ticked contracts in the shortest order of stops, by
+// the wiki's positions. A contract the deck cannot place, or whose amount it does not know, is left out
+// and named, never guessed.
+let where = { place: null, at: 0 }; // The last listed place the player was at.
+let whereNames = '';
+let chosenStart = null; // A place on the wiki's list, until the player is seen somewhere new.
+const placeKey = (p) => `${p.system}|${p.name}`;
+function noteWhere(names) {
+  if (!wikiOn()) return;
+  const now = names.join('|');
+  if (now === whereNames && where.names === now) {
+    where.at = Date.now();
+    return;
+  }
+  if (now === whereNames && where.tried === wiki.version) return;
+  whereNames = now;
+  where.tried = wiki.version;
+  // Outermost first: the innermost name on the wiki's list is the place. "Pyro System" gives the system.
+  const system = (names[0] ?? '').toLowerCase().replace(/ system$/, '');
+  // One that takes cargo first: a station rather than the clinic in it.
+  const found = names.slice(1).reverse().map((name) => listedPlace({ name }, wiki.places, system)).filter(Boolean);
+  const place = found.find(takesCargo) ?? found[0];
+  if (!place) return;
+  const before = where.place;
+  const moved = !before || placeKey(before) !== placeKey(place);
+  where = { place, at: Date.now(), names: now, tried: wiki.version };
+  if (moved) {
+    chosenStart = null;
+    if (before) cargoOrder = null; // Left the elevator behind.
+  }
+  drawContracts();
+}
+const hereNow = () => Boolean(where.place) && where.names === whereNames && Date.now() - where.at < 60_000;
+
+function shipHolds(ship) {
+  const cached = settings.fleetyards && ship ? shipCargo[ship.cls] : null;
+  const holds = goodHolds(cached?.data); // An old answer serves until there is a new one.
+  return holds.length ? holds.reduce((sum, h) => sum + h.x * h.y * h.z, 0) : null;
+}
+/** Whether the last answer about a ship is recent. One from before the deck asked for the docking size
+ *  counts as old. */
+function shipIsFresh(ship) {
+  const cached = shipCargo[ship.cls];
+  return Boolean(cached && (cached.error || (cached.data && 'dock' in cached.data)) && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS));
+}
+function refreshShip(ship) {
+  if (settings.fleetyards && ship && !lookingUp && !shipIsFresh(ship)) lookUpShip(ship);
+}
+/** The docking size FleetYards gives for a ship, "XS" to "XL", or null. Not compared with the wiki's
+ *  sizes of hangars and pads: whether the two sites count alike is not confirmed. */
+const shipSize = (ship) => (settings.fleetyards && ship && shipCargo[ship.cls]?.data?.dock) || null;
+const titleOf = (c) => c.title || 'Contract';
+const stopsOf = (c) => contractStops(c, learnedPlaces, wikiOn() ? wiki.places : [], gatewayNames(Object.values(contracts)));
+/** A stop's place in words, with how sure the deck is of it. */
+const placeWords = (place) => `${place.near ? 'At or near ' : place.likely ? 'Likely ' : ''}${place.name}`;
+
+/** The ticked contracts that a route can hold, and the ones it can't, with why: { ready, left }. */
+function routeLoads(capacity) {
+  const ready = [];
+  const left = [];
+  for (const [id, c] of listedContracts()) {
+    if (!c.cargo?.plan || c.ended || !isCargoContract(c)) continue;
+    const stops = stopsOf(c);
+    const info = cargoOf(id, c);
+    const parts = partsOf(c);
+    const marked = Array.isArray(c.cargo.aboard) ? c.cargo.aboard : [];
+    const wanted = stops.pickups.filter((s) => s.state !== 'withdrawn');
+    const pickups = wanted.filter((s) => s.state === 'active' && !marked.includes(s.key));
+    const drops = stops.drops.filter((s) => s.state === 'active');
+    const out = (why) => left.push({ id, c, why });
+    if (drops.length === 0) {
+      if (!stops.drops.some((s) => s.state === 'complete')) out('its drop-off is not known yet');
+      continue;
+    }
+    if (wanted.length === 0) { out('its pickup is not known yet'); continue; }
+    const typed = info.source === 'you' ? info.loads[0].left : null;
+    if (typed === null && !drops.every((s) => s.load)) { out('its amount is not known yet'); continue; }
+    const all = [...pickups, ...drops];
+    if (!all.every((s) => s.place)) { out('one of its places is not known yet'); continue; }
+    // Two gateways have the same name: the contract's other stops tell which one, if they are all in one system.
+    const systems = new Set([...stops.pickups, ...stops.drops].map((s) => listedPlace(s.place, wiki.places)?.system).filter(Boolean));
+    const system = systems.size === 1 ? [...systems][0] : null;
+    const at = new Map(all.map((s) => [s, listedPlace(s.place, wiki.places, system)]));
+    const lost = all.find((s) => !at.get(s));
+    if (lost) { out(`the wiki gives no clear position for ${lost.place.name}`); continue; }
+    // What the player typed is for all the drop-offs, also those already done.
+    const whole = stops.drops.filter((s) => s.state !== 'withdrawn').length === 1;
+    const amounts = drops.map((s) => (typed === null ? s.load.left : whole ? typed : null));
+    const total = typed ?? amounts.reduce((sum, n) => sum + n, 0);
+    if (capacity !== null && total > capacity) { out(`its ${total} SCU is more than the ship holds (${capacity} SCU)`); continue; }
+    const done = stops.drops.some((s) => s.state === 'complete' || s.load?.done > 0) || Object.keys(c.parts ?? {}).length > 0;
+    ready.push({
+      id, c, info, pickups, drops, at, amounts, total, marked,
+      begun: pickups.length < wanted.length || pickups.some((s) => c.called?.[s.key]),
+      of: wanted.length,
+      loaded: wanted.filter((s) => !pickups.includes(s)),
+      delivered: stops.drops.filter((s) => s.state === 'complete'),
+      split: wanted.length > 1,
+      partly: done && pickups.length > 0,
+      stale: parts.stale.size > 0 || parts.unknown || (typed !== null && done),
+      good: [...new Set(drops.map((s) => s.load?.commodity).filter(Boolean))].join(', ') || 'cargo',
+    });
+  }
+  return { ready, left };
+}
+
+/** The route for the ticked contracts, or null without the wiki's list. Worked out again only when
+ *  something it depends on has changed. */
+let lastRoute = { key: '', plan: null };
+function currentRoute() {
+  if (!wikiOn() || wiki.places.length === 0) return null;
+  const ship = chosenShip();
+  const capacity = shipHolds(ship);
+  const { ready, left } = routeLoads(capacity);
+  const start = chosenStart ?? where.place;
+  const route = { ready, left, ship, capacity, start, places: [], plan: null };
+  if (ready.length === 0) return route;
+  const index = (place) => {
+    const at = route.places.findIndex((p) => placeKey(p) === placeKey(place));
+    return at < 0 ? route.places.push(place) - 1 : at;
+  };
+  const from = start ? index(start) : null;
+  const loads = ready.map((r) => ({
+    total: r.total,
+    begun: r.begun,
+    pickups: r.pickups.map((s) => index(r.at.get(s))),
+    drops: r.drops.map((s, i) => ({ at: index(r.at.get(s)), amount: r.amounts[i] })),
+  }));
+  const legs = route.places.map((a) => route.places.map((b) => legBetween(a, b, wiki.places)));
+  route.legs = legs;
+  if (legs.some((row) => row.some((leg) => !leg))) route.plan = { error: 'apart' };
+  else {
+    const input = { loads, metres: legs.map((row) => row.map((leg) => leg.metres)), start: from, capacity };
+    const key = JSON.stringify(input);
+    if (key !== lastRoute.key) lastRoute = { key, plan: planRoute(input) };
+    route.plan = lastRoute.plan;
+  }
+  return route;
+}
+
+/** Where a contract's cargo still has to go: " → Gaslight". */
+const boundFor = (r) => ` → ${[...new Set(r.drops.map((s) => s.place?.name ?? 'place not known'))].join(' + ') || 'place not known'}`;
+
+/** The stops done so far of the contracts in the route, in the order they were done:
+ *  [{ place, did: [{ what, text, contract, key }] }]. The game counts a pickup as done once the cargo is
+ *  handed over, before it is in the ship: so it stays on the list until its contract is delivered. */
+function stopsDone(ready) {
+  const all = ready.flatMap((r) => [
+    ...r.loaded.map((s) => ({
+      what: 'Loaded', s, contract: r, key: r.marked.includes(s.key) ? s.key : null,
+      text: `${r.split ? 'part of ' : ''}${r.stale ? 'up to ' : ''}${r.total} SCU ${r.good}${boundFor(r)}`,
+    })),
+    ...r.delivered.map((s) => ({ what: 'Unloaded', s, contract: r, key: null, text: s.load ? `${s.load.total} SCU ${s.load.commodity}` : r.good })),
+  ]).map((d) => ({ ...d, at: d.contract.c.objectives[d.s.key]?.at ?? d.contract.c.objectives[d.s.textKey]?.at ?? Infinity }));
+  const done = [];
+  for (const d of all.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at))) {
+    const last = done.at(-1);
+    if (last && d.s.place && last.place?.name === d.s.place.name) last.did.push(d);
+    else done.push({ place: d.s.place, did: [d] });
+  }
+  return done;
+}
+
+const lettersOf = (some) => [...new Set(some.map((r) => r.c.letter ?? titleOf(r.c)))].sort().join(' and ');
+/** The contracts with cargo at a stop that the route does not load there: what it comes back for once
+ *  there is room, and what is not in the route: [{ c, drops, later, note }]. */
+function alsoHere(route, stop) {
+  const { ready, plan } = route;
+  const [c0, i0] = stop.unload[0] ?? stop.load[0];
+  const here = (stop.unload.length ? ready[c0].drops[i0] : ready[c0].pickups[i0]).place;
+  // `where` depends on how the deck knows the place, so the wiki's list settles it if they differ.
+  const listed = (place) => listedPlace(place, wiki.places);
+  const isHere = (s) => {
+    if (!s.place || plainName(s.place.name) !== plainName(here.name)) return false;
+    if (s.place.where === here.where || !s.place.where || !here.where) return true;
+    const [a, b] = [listed(s.place), listed(here)];
+    return Boolean(a && b) && placeKey(a) === placeKey(b);
+  };
+  const n = plan.stops.indexOf(stop);
+  const found = [];
+  for (const [id, c] of listedContracts()) {
+    if (c.ended || !isCargoContract(c)) continue;
+    const k = ready.findIndex((r) => r.id === id);
+    if (k < 0) {
+      const stops = stopsOf(c);
+      const marked = Array.isArray(c.cargo?.aboard) ? c.cargo.aboard : [];
+      if (stops.pickups.some((s) => s.state === 'active' && !marked.includes(s.key) && isHere(s))) {
+        found.push({ c, drops: stops.drops.filter((s) => s.state === 'active'), later: false, note: 'not in this route' });
+      }
+      continue;
+    }
+    const later = plan.stops.findIndex((s, j) => j > n && s.load.some(([o, i]) => o === k && isHere(ready[k].pickups[i])));
+    if (later < 0) continue;
+    // What is delivered before the route comes back.
+    const gone = plan.stops.slice(n, later).flatMap((s) => s.aboard.map((a) => a.contract))
+      .filter((o) => !plan.stops[later].aboard.some((a) => a.contract === o)).map((o) => ready[o]);
+    found.push({ ...ready[k], later: true, note: `to keep room: the route comes back${gone.length ? ` once ${lettersOf(gone)} ${new Set(gone).size > 1 ? 'are' : 'is'} delivered` : ' for it'}` });
+  }
+  return found;
+}
+/** What to do at a stop, in words: [{ what, text, note, key, contract }]. */
+function stopActions(route, stop) {
+  const { ready } = route;
+  const others = alsoHere(route, stop);
+  const about = (r) => (r.stale ? 'up to ' : '');
+  return [
+    ...stop.unload.map(([c, i]) => {
+      const r = ready[c];
+      const amount = r.amounts[i];
+      return { what: 'Unload', contract: r, text: amount === null ? `${r.good}, amount here not known` : `${about(r)}${amount} SCU ${r.drops[i].load?.commodity ?? r.good}` };
+    }),
+    ...stop.load.map(([c, i]) => {
+      const r = ready[c];
+      const called = r.c.called?.[r.pickups[i].key];
+      const same = [...stop.load.filter(([o]) => o !== c).map(([o]) => ready[o]), ...others].filter((o) => goodsOf(o).some((g) => goodsOf(r).includes(g)));
+      return {
+        what: 'Load', contract: r, key: r.pickups[i].key,
+        called: called ? `called up at ${clock.format(called)}: mark it once it is on board` : '',
+        overlap: same.length && !called ? `Same goods as ${lettersOf(same)} here: bring up one contract at a time` : '',
+        text: `${r.split ? 'part of ' : ''}${about(r)}${r.total} SCU ${r.good}${boundFor(r)}`,
+        note: r.partly ? 'partly delivered: the deck cannot tell if the rest is on board' : r.split ? `one of ${r.of} pickups, amount here not given` : '',
+      };
+    }),
+    ...others.map((o) => ({ what: o.later ? 'Leave' : 'Also', contract: o, text: `${goodsOf(o).join(', ') || 'cargo'}${boundFor(o)}`, note: o.note, leave: true })),
+  ];
+}
+const stopPlace = (route, stop) => {
+  const [c, i] = stop.unload[0] ?? stop.load[0];
+  const r = route.ready[c];
+  const own = (stop.unload.length ? r.drops[i] : r.pickups[i]).place;
+  return { ...own, name: placeWords(own), facilities: own, system: route.places[stop.at].system };
+};
+const startName = (place) => `${place.name} (${place.system[0].toUpperCase()}${place.system.slice(1)})`;
+
+function drawRoute() {
+  const route = currentRoute();
+  const pane = $('route-view');
+  if ($('contracts-dialog').open && !$('pane-route').hidden) {
+    keepFocus(pane, () => buildRoute(pane, route), () => pane.querySelector('[data-focus]') ?? $('contracts-done'));
+    const panel = $('cargo-plan');
+    keepFocus(panel, () => buildPlan(route), () => $('contracts-done'));
+  }
+  drawNextStop(route);
+  if (route && route.ready.length + route.left.length) refreshShip(route.ship);
+}
+
+function drawNextStop(route) {
+  const next = settings.nextStop ? route?.plan?.stops?.[0] : null;
+  const node = $('next-stop');
+  setHidden(node, !next);
+  if (!next) return;
+  const place = stopPlace(route, next);
+  const here = !chosenStart && hereNow();
+  const arrived = here && next.leg === 0;
+  const far = next.leg === null ? '' : arrived ? ' · here' : ` · ${gigametres(next.leg)}`;
+  setText(node, `Next: ${place.name}${far}`);
+  const from = next.leg === null || arrived ? '' : `${gigametres(next.leg)} in a straight line from ${route.start.name}${here || chosenStart ? '' : ', where you were last seen'}.\n`;
+  const tip = `${from}${stopActions(route, next).map((a) => `${a.what} ${a.text}`).join('\n')}${route.capacity === null ? '\nHow much your ship holds is not known, so the route does not check for room.' : ''}`;
+  if (node.title !== tip) node.title = tip;
+}
+
+/** A cargo in the route, with the contract it is for: its letter, title and company. */
+function drawCargo(line, { what, text, contract, note, called, overlap }) {
+  element('small', line, what);
+  drawLetter(line, contract.c);
+  const words = element('span', line, text);
+  words.className = 'cargo';
+  element('small', words, [titleOf(contract.c), wikiContract(contract.c)?.giver, note, called].filter(Boolean).join(' · '));
+  if (overlap) element('small', words, overlap).className = 'warning';
+}
+
+function buildRoute(pane, route) {
+  pane.replaceChildren();
+  const say = (text, className = 'quiet') => { element('p', pane, text).className = className; };
+  if (!wikiOn()) {
+    say(contractsSaved ? 'The route needs the Star Citizen Wiki lookup, for the distances. Turn it on in Settings › General.' : 'Routes are planned only for your own contracts, not for mock data or a replay.');
+    return;
+  }
+  if (!route) {
+    say(wikiBusy ? 'Asking the Star Citizen Wiki for its stations…' : 'The deck has no station positions from the Star Citizen Wiki yet.');
+    return;
+  }
+  const opts = element('div', pane);
+  opts.className = 'opts';
+  const start = element('select', element('label', opts, 'Start '));
+  start.dataset.focus = 'start';
+  const seen = where.place;
+  element('option', start, seen ? `${hereNow() ? 'Where you are' : `Last seen at ${clock.format(where.at)}`}: ${startName(seen)}` : 'Not known: at the best first stop').value = '';
+  for (const system of [...new Set(wiki.places.map((p) => p.system))].sort()) {
+    const group = element('optgroup', start);
+    group.label = system[0].toUpperCase() + system.slice(1);
+    for (const p of wiki.places.filter((x) => x.system === system && Number.isFinite(x.x) && takesCargo(x)).sort((a, b) => a.name.localeCompare(b.name))) {
+      const option = element('option', group, p.name);
+      option.value = placeKey(p);
+      option.selected = Boolean(chosenStart) && placeKey(chosenStart) === placeKey(p);
+    }
+  }
+  start.addEventListener('change', () => {
+    chosenStart = wiki.places.find((p) => placeKey(p) === start.value) ?? null;
+    drawRoute();
+  });
+  drawShipChoice(opts);
+
+  const { ready, left, plan, capacity, ship } = route;
+  const done = stopsDone(ready);
+  if (ready.length === 0 && left.length === 0) {
+    say('Tick cargo contracts in the Contracts view to plan a route.');
+    return;
+  }
+  const order = comingUp();
+  if (order) {
+    const line = element('p', pane);
+    line.className = 'coming';
+    drawOrder(line, order);
+    if (order.mixed) element('small', line, MIXED);
+  }
+  const all = ready.reduce((sum, r) => sum + r.total, 0);
+  const over = capacity !== null && plan?.stops && plan.held > capacity;
+  if (plan?.stops) {
+    const sum = element('div', pane);
+    sum.className = 'sum';
+    const fact = (value, words) => {
+      const node = element('span', sum);
+      element('b', node, value);
+      node.append(` ${words}`);
+      return node;
+    };
+    const order = fact(gigametres(plan.metres), plan.exact ? 'shortest route' : 'shortest route found');
+    order.title = plan.exact ? 'The shortest by distance. Flying time can differ.' : 'There are too many orders to try them all, so a shorter one may exist.';
+    fact(String(plan.stops.length), `${plan.stops.length === 1 ? 'stop' : 'stops'}${done.length ? ' left' : ''}`);
+    const fullest = Math.max(plan.held, ...plan.stops.map((s) => s.held));
+    if (over) fact(String(all), 'SCU left to deliver');
+    else fact(`${ready.some((r) => r.split || r.stale) ? 'up to ' : ''}${fullest}`, capacity === null ? 'SCU at the fullest' : `of ${capacity} SCU at the fullest`);
+    const known = ready.map((r) => wikiContract(r.c));
+    if (known.every((k) => k?.reputation?.length)) {
+      const totals = {};
+      for (const { scope, amount } of known.flatMap((k) => k.reputation)) totals[scope] = (totals[scope] ?? 0) + amount;
+      const [scope, amount] = Object.entries(totals).sort(([, a], [, b]) => b - a)[0];
+      const node = fact(reputationText({ scope, amount }), 'reputation');
+      node.title = Object.entries(totals).map(([s, n]) => reputationText({ scope: s, amount: n })).join('\n');
+    }
+    if (capacity === null) say(ship && lookingUp === ship.cls ? `Looking up how much the ${ship.name} holds on FleetYards.net…` : ship && settings.fleetyards ? `How much the ${ship.name} holds is not known, so the route does not check for room.` : 'What your ship holds is not known, so the route does not check for room. The FleetYards.net lookup in Settings › General tells it.');
+    else if (over) {
+      const started = ready.filter((r) => r.begun);
+      say(`The ${plural(started.length, 'contract')} you have started ${started.length === 1 ? 'is' : 'are'} ${plan.held} SCU in all, ${plan.held - capacity} more than the ${ship.name} holds. The deck cannot tell how full it is now: go by the ship's own cargo figures, and deliver some before you load the rest.`, 'warning');
+    } else if (all > capacity) say(`These ${plural(ready.length, 'contract')} are ${all} SCU in all and the ${ship.name} holds ${capacity}, so they will not all fit at once. The route delivers some before it loads others: at each stop, load only what it lists.`, 'warning');
+    if (capacity !== null && !over && boxCount(packBoxes(fullestLoad(route).boxes, goodHolds(shipCargo[ship.cls].data)).left)) say(`${all > capacity ? 'At the fullest, the' : 'The'} SCU fit the ${ship.name}, but by the deck's estimate the boxes do not. See the cargo plan below.`, 'warning');
+  } else if (plan) {
+    say({
+      many: 'These contracts have more than 30 pickups and drop-offs, too many for the deck to put in order. Untick some.',
+      apart: 'The wiki does not list a way between two of the star systems, so there is no route for all of these. Untick some.',
+      none: 'No order of these stops keeps within what the ship holds. Untick some, or choose a larger ship.',
+    }[plan.error], 'warning');
+  }
+  for (const { c, why } of left) say(`Not in this route: ${c.letter ? `${c.letter}, ` : ''}${titleOf(c)}, because ${why}.`, 'warning');
+  if (!plan?.stops && done.length === 0) return;
+  const list = element('ol', pane);
+  for (const { place, did } of done) {
+    const item = element('li', list);
+    item.className = 'done';
+    const tick = element('span', item, '✓');
+    tick.className = 'n';
+    tick.setAttribute('aria-label', 'Done');
+    const name = element('span', item, place ? placeWords(place) : UNKNOWN_PLACE);
+    name.className = 'stop';
+    if (place?.where) element('small', name, place.where);
+    element('span', item, 'Done').className = 'leg';
+    for (const d of did) {
+      const line = element('div', item);
+      line.className = 'do';
+      drawCargo(line, { ...d, note: d.key ? 'marked by you' : '' });
+      if (!d.key) continue;
+      const undo = element('button', line, 'Not on board');
+      undo.type = 'button';
+      undo.dataset.focus = `undo ${d.contract.id} ${d.key}`;
+      undo.setAttribute('aria-label', `${d.contract.good} of ${titleOf(d.contract.c)} is not on board`);
+      undo.addEventListener('click', () => setCargo(d.contract.id, { aboard: d.contract.marked.filter((k) => k !== d.key) }));
+    }
+  }
+  if (!plan?.stops) return;
+  let before = route.start ? 0 : null;
+  plan.stops.forEach((stop, i) => {
+    const item = element('li', list);
+    if (i === 0) item.className = 'next';
+    element('span', item, String(i + 1)).className = 'n';
+    const place = stopPlace(route, stop);
+    const name = element('span', item, place.name);
+    name.className = 'stop';
+    element('small', name, place.where || startName(route.places[stop.at]).replace(/^.*\((.*)\)$/, '$1'));
+    const jumps = before === null ? 0 : route.legs[before][stop.at].jumps;
+    const leg = element('span', item, stop.leg === null ? 'Start here' : stop.leg === 0 ? (hereNow() && !chosenStart ? 'You are here' : 'At the start') : gigametres(stop.leg));
+    leg.className = 'leg';
+    if (jumps) element('small', leg, ` by ${jumps === 1 ? 'a jump point' : `${jumps} jump points`}`);
+    before = stop.at;
+    for (const action of stopActions(route, stop)) {
+      const line = element('div', item);
+      line.className = 'do';
+      drawCargo(line, action);
+      if (action.leave) line.classList.add('leave');
+      if (action.what !== 'Load') continue;
+      const mark = element('button', line, 'Mark on board');
+      mark.type = 'button';
+      mark.title = 'Mark this cargo as already on board. The deck notices most pickups by itself.';
+      mark.dataset.focus = `aboard ${action.contract.id} ${action.key}`;
+      mark.setAttribute('aria-label', `${action.contract.good} from ${place.name} is on board`);
+      mark.addEventListener('click', () => setCargo(action.contract.id, { aboard: [...new Set([...action.contract.marked, action.key])] }));
+    }
+    const sure = stop.aboard.every((a) => a.sure && !route.ready[a.contract].stale);
+    const hold = element('div', item, capacity !== null && stop.held > capacity ? 'How full the ship is after this stop is not known' : stop.held ? `${sure ? '' : 'Up to '}${stop.held} SCU on board after this stop` : 'Empty after this stop');
+    hold.className = 'hold';
+    const found = facilitiesOf(place.facilities, wiki.places.filter((p) => p.system === place.system));
+    if (found && takesCargo(found) && !found.dock) {
+      hold.append(' · ');
+      element('span', hold, 'no loading dock listed').className = 'warning';
+    }
+    if (found?.pad && !found.hangar) hold.append(` · no hangar listed, pad ${found.pad}`);
+  });
+}
+
+/** The boxes on board at the route's fullest, in the form of plannedLoad(). */
+function fullestLoad(route) {
+  const { plan, ready } = route;
+  const plannedAt = (aboard, at) => ({ aboard, at, held: aboard.reduce((sum, a) => sum + a.held, 0) });
+  const start = ready.flatMap((r, contract) => (r.begun ? [{ contract, held: r.total, drops: r.drops.map((_, i) => i) }] : []));
+  const full = [plannedAt(start, null), ...plan.stops.map((s) => plannedAt(s.aboard, s))].reduce((a, b) => (b.held > a.held ? b : a));
+  const load = { contracts: full.aboard.length, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, noLimit: 0, after: full.at ? stopPlace(route, full.at).name : null };
+  for (const { contract, held, drops } of full.aboard) {
+    const r = ready[contract];
+    if (!r.info.limit) { load.noLimit += 1; continue; }
+    const amounts = drops.every((i) => r.amounts[i] !== null) ? drops.map((i) => r.amounts[i]) : [held];
+    for (const amount of amounts) load.boxes = addBoxes(load.boxes, splitBoxes(amount, r.info.limit));
+    drops.forEach((i) => {
+      load.drops.add(r.drops[i].place.name);
+      const good = r.drops[i].load?.commodity;
+      if (good && r.amounts[i]) load.goods[good] = (load.goods[good] ?? 0) + r.amounts[i];
+    });
+    load.scu += held;
+  }
+  return load;
+}
+
 function plannedLoad() {
   const plan = { contracts: 0, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, noLimit: 0 };
   for (const [id, c] of listedContracts()) {
@@ -1797,16 +2427,16 @@ const goodHolds = (data) => (Array.isArray(data?.holds) ? data.holds.filter((h) 
 
 async function lookUpShip(ship) {
   lookingUp = ship.cls;
-  drawPlan();
+  drawRoute();
   try {
     const data = await invoke('ship_cargo', { class_name: ship.cls, name: ship.name, manufacturer: ship.manufacturer });
     shipCargo[ship.cls] = { at: Date.now(), data };
   } catch (error) {
-    shipCargo[ship.cls] = { at: Date.now(), error: String(error) };
+    shipCargo[ship.cls] = { at: Date.now(), error: String(error), data: shipCargo[ship.cls]?.data };
   }
   lookingUp = null;
   store(SHIP_CARGO_KEY, JSON.stringify(shipCargo));
-  drawPlan();
+  drawRoute();
 }
 
 /** Like grids grouped: "8 × 384 SCU (boxes up to 32 SCU): 480 of 3072 SCU used · 8 × 192 SCU (…): empty". */
@@ -1826,24 +2456,47 @@ function gridSummary(holds) {
   }).join(' · ');
 }
 
-// The ship choice and Try again keep the keyboard focus through a redraw.
-function drawPlan() {
-  const panel = $('cargo-plan');
-  keepFocus(panel, buildPlan, () => panel.querySelector('[data-focus="ship"]') ?? $('contracts-done'));
+/** The ship to plan for. Only with the FleetYards lookup: nothing else tells what a ship holds. */
+function drawShipChoice(parent) {
+  const ship = chosenShip();
+  if (!settings.fleetyards || !ship) return;
+  const pick = element('select', element('label', parent, 'Ship '));
+  pick.dataset.focus = 'ship';
+  for (const s of shipOptions()) {
+    const option = element('option', pick, s.name);
+    option.value = s.cls;
+    option.selected = s.cls === ship.cls;
+  }
+  pick.addEventListener('change', () => {
+    planShip = pick.value;
+    store(PLAN_SHIP_KEY, planShip);
+    drawRoute();
+  });
+  if (shipSize(ship)) {
+    const size = element('span', parent, `docking size ${shipSize(ship)}`);
+    size.className = 'quiet ship-size';
+    size.title = 'FleetYards.net\'s size for this ship. The hangar and pad sizes are from the Star Citizen Wiki, which may count them differently.';
+  }
 }
-function buildPlan() {
+/** With a route, the boxes at its fullest; without one, the ticked contracts all at once. */
+function buildPlan(route) {
   const panel = $('cargo-plan');
   const anyCargo = listedContracts().some(([, c]) => isCargoContract(c) && !c.ended);
   panel.hidden = !anyCargo;
   panel.replaceChildren();
   if (!anyCargo) return;
+  const byRoute = Boolean(route?.plan?.stops);
   element('h3', panel, 'Cargo plan');
-  const plan = plannedLoad();
+  if (!route) drawShipChoice(panel);
+  const plan = byRoute ? fullestLoad(route) : plannedLoad();
   if (plan.contracts === 0) {
     element('p', panel, 'Tick cargo contracts to add up their boxes.').className = 'quiet';
     return;
   }
   const count = boxCount(plan.boxes);
+  if (byRoute && route.capacity !== null && route.plan.held > route.capacity) element('p', panel, 'If all of what is left in the contracts you have started were on board at once:').className = 'quiet';
+  else if (byRoute) element('p', panel, plan.after ? `At the route's fullest, after ${plan.after}:` : 'At the route\'s fullest, at the start:').className = 'quiet';
+  else if (route) element('p', panel, 'All ticked contracts at once:').className = 'quiet';
   element('p', panel, `${plural(plan.contracts, 'contract')} · ${plan.scu} SCU in ${plural(count, 'box', 'boxes')} · ${plural(plan.drops.size, 'drop-off')}`).className = 'total';
   if (count) element('p', panel, `Boxes: ${boxText(plan.boxes)}`).className = 'boxes';
   const goods = Object.entries(plan.goods).sort(([, a], [, b]) => b - a).map(([name, scu]) => `${name} ${scu} SCU`);
@@ -1859,33 +2512,18 @@ function buildPlan() {
     element('p', fit, 'To check this load against a ship\'s cargo grids, turn on the FleetYards.net lookup in Settings › General.').className = 'quiet';
     return;
   }
-  const options = shipOptions();
   const ship = chosenShip();
   if (!ship) {
     element('p', fit, 'Board a ship once while connected, and it can be chosen here.').className = 'quiet';
     return;
   }
-  const label = element('label', fit, 'Ship ');
-  const pick = element('select', label);
-  pick.dataset.focus = 'ship';
-  for (const s of options) {
-    const option = element('option', pick, s.name);
-    option.value = s.cls;
-    option.selected = s.cls === ship.cls;
-  }
-  pick.addEventListener('change', () => {
-    planShip = pick.value;
-    store(PLAN_SHIP_KEY, planShip);
-    drawPlan();
-  });
   const cached = shipCargo[ship.cls];
-  const fresh = cached && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS);
   if (lookingUp === ship.cls) {
     element('p', fit, `Looking up the ${ship.name} on FleetYards.net… (this can take up to a minute)`).className = 'quiet';
     return;
   }
-  if (!fresh) {
-    if (!lookingUp) lookUpShip(ship);
+  if (!shipIsFresh(ship)) {
+    refreshShip(ship);
     return;
   }
   if (cached.error) {
@@ -1894,7 +2532,7 @@ function buildPlan() {
     again.dataset.focus = 'retry';
     again.type = 'button';
     again.addEventListener('click', () => lookUpShip(ship));
-    return;
+    if (!cached.data) return;
   }
   const holds = goodHolds(cached.data);
   if (holds.length === 0) {
@@ -1928,7 +2566,7 @@ function buildPlan() {
     }
   }
   element('p', fit, `Grids: ${gridSummary(result.holds)}`).className = 'quiet';
-  element('p', fit, `Grids from FleetYards.net, ${clock.format(cached.at)}. Boxes packed upright, largest first: the game may fit them differently.`).className = 'quiet';
+  element('p', fit, `Grids from FleetYards.net${cached.error ? ', from an earlier lookup' : `, ${clock.format(cached.at)}`}. Boxes packed upright, largest first: the game may fit them differently.`).className = 'quiet';
 }
 
 const OUTCOMES = {
@@ -1951,7 +2589,8 @@ function drawContracts() {
   keepFocus(list, () => drawContractList(list, listed), () => list.querySelector('[data-focus]') ?? $('contracts-done'));
   setHidden($('contracts-clear'), active === listed.length);
   if (listed.length === 0 && $('contracts-dialog').open) $('contracts-dialog').close();
-  drawPlan();
+  drawRoute();
+  drawComingUp();
   drawWikiNote();
   askWiki();
 }
@@ -1971,10 +2610,11 @@ function contractSummary(c, info, stops, parts) {
     summary.way = [from, placesText(drops, 'drop-offs', 'place not known')];
   } else if (now) summary.progress = now.text;
   if (!isCargoContract(c)) return summary;
-  const loads = drops.map((d) => d.load).filter(Boolean);
+  const counted = drops.filter((d) => d.load && d.state !== 'withdrawn');
+  const loads = counted.map((d) => d.load);
   const silent = drops.filter((d) => !d.load && d.state === 'active').length;
   const total = loads.reduce((sum, l) => sum + l.total, 0);
-  const done = loads.reduce((sum, l) => sum + l.done, 0);
+  const done = counted.reduce((sum, d) => sum + (d.state === 'complete' ? d.load.total : d.load.done), 0);
   const goods = [...new Set(loads.map((l) => l.commodity))];
   const good = goods.length === 1 ? goods[0] : goods.length ? `${goods.length} goods` : '';
   summary.goods = goods.length > 1 ? goods.join(', ') : '';
@@ -2004,7 +2644,7 @@ function drawContractList(list, listed) {
 }
 
 function drawContract(item, id, c) {
-  const stops = contractStops(c, learnedPlaces);
+  const stops = stopsOf(c);
   const parts = c.ended ? { stale: new Set(), unknown: false } : partsOf(c);
   const info = cargoOf(id, c);
   const cargo = isCargoContract(c) && !c.ended;
@@ -2018,13 +2658,14 @@ function drawContract(item, id, c) {
   row.className = 'row';
   if (cargo) {
     const tick = element('input', row);
-    Object.assign(tick, { type: 'checkbox', checked: Boolean(c.cargo?.plan), title: 'Add to the cargo plan' });
+    Object.assign(tick, { type: 'checkbox', checked: Boolean(c.cargo?.plan), title: 'Add to the route' });
     tick.dataset.focus = `plan ${id}`;
-    tick.setAttribute('aria-label', `Add ${title} to the cargo plan`);
+    tick.setAttribute('aria-label', `Add ${title} to the route`);
     tick.addEventListener('change', () => setCargo(id, { plan: tick.checked }));
   }
   const way = element('strong', row);
   way.className = 'way';
+  drawLetter(way, c);
   if (summary.way) {
     const [from, to] = summary.way;
     way.append(from ?? 'To', ' ');
@@ -2077,8 +2718,11 @@ function drawTypedScu(id, info, parent) {
   line.className = 'typed';
   const scu = element('input', line);
   scu.dataset.focus = `scu ${id}`;
-  Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', value: info.source === 'you' ? String(info.loads[0].left) : '' });
-  scu.addEventListener('change', () => setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null }));
+  Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', defaultValue: info.source === 'you' ? String(info.loads[0].left) : '' });
+  scu.addEventListener('change', () => {
+    scu.defaultValue = scu.value; // Entered: the list may be drawn again.
+    setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null });
+  });
   if (info.source !== 'you') line.append(' SCU');
 }
 
@@ -2095,9 +2739,15 @@ function drawFacilities(node, place) {
     made.className = 'chip';
     setData(made, 'level', level);
     made.title = `Star Citizen Wiki, listed for trading${found.of ? ` in ${found.of}` : ''}.`;
+    return made;
   };
-  chip(found.elevator ? 'Elevator' : 'No elevator listed', found.elevator ? '' : 'warning');
-  chip(found.dock ? 'Loading dock' : 'No loading dock listed', found.dock ? '' : 'warning');
+  if (takesCargo(found)) {
+    chip(found.elevator ? 'Elevator' : 'No elevator listed', found.elevator ? '' : 'warning');
+    chip(found.dock ? 'Loading dock' : 'No loading dock listed', found.dock ? '' : 'warning');
+  } else element('small', chips, 'Elevator not known');
+  if (found.hangar || found.pad) {
+    chip(found.hangar ? `Hangar ${found.hangar}` : `Pad ${found.pad}`).title = `Star Citizen Wiki: ${[found.hangar && `hangar ${found.hangar}`, found.pad && `landing pad ${found.pad}`].filter(Boolean).join(', ')}${found.hangar ? '' : ', no hangar listed'}${found.of ? `, in ${found.of}` : ''}.`;
+  }
 }
 
 function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
@@ -2115,16 +2765,18 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
   const drawStop = (stop, what) => {
     const node = line(stop.state, id === trackedContract && stop.textKey === trackedObjective);
     element('small', node, what).className = 'what';
-    const place = element('span', node, stop.place ? `${stop.place.near ? 'At or near ' : ''}${stop.place.name}` : UNKNOWN_PLACE);
+    const place = element('span', node, stop.place ? placeWords(stop.place) : UNKNOWN_PLACE);
     place.className = 'place';
     if (!stop.place) {
       place.classList.add('quiet');
       place.title = 'The deck has not seen the game name this place. It learns it when you finish the pickup there.';
     } else if (stop.place.near) place.title = 'Where you were when you finished a pickup here. The game has not named the place itself.';
+    if (stop.place?.likely) place.title = 'Worked out from the position in the game\'s log, not named by the game. Check it in the mobiGlas.';
+    if (stop.place?.either) place.title = 'The game\'s log gives these two stations the same position, so the deck cannot tell which one it is. The mobiGlas names it.';
     if (stop.place?.where) element('small', place, stop.place.where);
-    if (wikiOn() && wiki.places.length && stop.place && !c.ended) drawFacilities(node, stop.place);
+    if (wikiOn() && wiki.places.length && stop.place) drawFacilities(node, stop.place);
     if (!stop.load) return;
-    const load = element('span', node, `${stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity}`);
+    const load = element('span', node, `${stop.state === 'complete' ? stop.load.total : stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity}`);
     load.className = 'load';
     if (c.ended || stop.state !== 'active') return;
     if (parts.stale.has(stop.textKey) || parts.stale.has(stop.key)) {
@@ -2147,13 +2799,16 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
 
   const known = wikiContract(c);
   const giver = known?.giver || c.giver;
-  if (known || giver) {
+  const past = c.ended && isCargoContract(c);
+  if (known || giver || past) {
     const facts = element('p', more);
     facts.className = 'facts';
     const fact = (label, value) => element('b', element('span', facts, `${label} `), value);
     if (giver) fact('For', giver);
     if (known?.reputation?.length) fact('Reputation', known.reputation.map(reputationText).join(', '));
     if (known?.tractor_beam) fact('Bring a', 'handheld tractor beam');
+    if (past && info.source === 'you') fact('Amount', `${info.loads[0].left} SCU, entered by you`);
+    if (past && info.limit) fact('Boxes up to', `${info.limit} SCU`).title = info.why;
     if (known?.illegal) element('b', facts, 'Illegal').dataset.level = 'warning';
     if (known?.by_title) facts.title = 'The wiki does not list this very contract. This is what all its contracts with this title have in common.';
     if (facts.children.length === 0) facts.remove();
@@ -2188,9 +2843,27 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
     saveContracts();
   });
 }
-$('contracts').addEventListener('click', () => {
+function showContractsTab(name) {
+  for (const tab of $('contracts-tabs').children) {
+    const chosen = tab.id === `tab-${name}`;
+    tab.setAttribute('aria-selected', String(chosen));
+    tab.tabIndex = chosen ? 0 : -1;
+    $(tab.getAttribute('aria-controls')).hidden = !chosen;
+  }
   drawContracts();
+}
+for (const tab of $('contracts-tabs').children) tab.addEventListener('click', () => showContractsTab(tab.id.slice(4)));
+$('contracts-tabs').addEventListener('keydown', (e) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const [list, route] = $('contracts-tabs').children;
+  const next = e.key === 'Home' ? list : e.key === 'End' ? route : document.activeElement === list ? route : list;
+  next.click();
+  next.focus();
+});
+$('contracts').addEventListener('click', () => {
   $('contracts-dialog').showModal();
+  drawContracts();
 });
 $('contracts-clear').addEventListener('click', () => {
   for (const [id, c] of Object.entries(contracts)) if (c.ended) delete contracts[id];
@@ -3068,6 +3741,23 @@ invoke('app_version').then((v) => {
   deckVersion = v;
   $('about-version').textContent = v;
 }).catch((error) => console.warn('Could not read the version:', error));
+// The deck did not close normally last time.
+invoke('last_run').then((ended) => {
+  if (!ended) return;
+  setText($('crash-text'), ended === 'crashed' ? 'The deck crashed last time. Its crash log says where.'
+    : 'The deck did not close normally last time: a crash, or something else ended it, such as Task Manager or a power cut.');
+  $('crash-note').hidden = false;
+}).catch((error) => console.warn('Could not ask how the deck last closed:', error));
+$('crash-dismiss').addEventListener('click', () => { $('crash-note').hidden = true; });
+for (const id of ['crash-open', 'log-open']) {
+  $(id).addEventListener('click', async () => {
+    try {
+      await invoke('open_log_folder');
+    } catch (error) {
+      setText($(id === 'log-open' ? 'log-problem' : 'crash-text'), String(error));
+    }
+  });
+}
 $('about-copy').addEventListener('click', async () => {
   const address = $('about-address').textContent;
   let copied = false;
@@ -3122,15 +3812,16 @@ function dailyReleaseCheck() {
 }
 $('release-check').addEventListener('click', checkForRelease);
 const SETTING_BOXES = {
-  'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards', 'wiki-lookup': 'wiki',
+  'auto-connect': 'autoConnect', 'game-line': 'gameLine', 'red-alert-on': 'redAlert', 'hit-flash': 'hitFlash', 'fleetyards-lookup': 'fleetyards', 'wiki-lookup': 'wiki', 'next-stop-on': 'nextStop',
   'release-daily': 'releaseCheck', 'theme-follow': 'themeFollowsShip', 'theme-keep': 'themeKeepsShip', 'theme-own-backgrounds': 'tintOwnBackgrounds',
 };
 for (const [id, key] of Object.entries(SETTING_BOXES)) {
   $(id).addEventListener('change', () => {
     setSetting(key, $(id).checked);
-    if (key === 'fleetyards') drawContracts();
+    if (key === 'fleetyards' || key === 'nextStop') drawContracts();
     if (key === 'wiki') {
       wikiTried = 0;
+      for (const definition of Object.keys(wikiFailed)) delete wikiFailed[definition];
       drawContracts();
     }
     if (key === 'releaseCheck') dailyReleaseCheck();

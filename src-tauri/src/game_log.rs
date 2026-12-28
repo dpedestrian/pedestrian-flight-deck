@@ -58,14 +58,21 @@ pub enum Notice {
     ContractKind { mission: String, definition: String },
     /// Where a cargo pickup (`pickup_…`) or drop-off (`dropoff_…`) is, from its objective marker: its
     /// position in metres, from the centre of the planet, moon or Lagrange point it belongs to. The
-    /// line does not say which. A station has the same position in every session.
-    ObjectivePlace { mission: String, objective: String, x: i64, y: i64, z: i64 },
+    /// line does not say which. A station has the same position in every session. `zone` is the
+    /// station's own number on this server, for the two stations that share a position.
+    ObjectivePlace { mission: String, objective: String, x: i64, y: i64, z: i64, zone: Option<i64> },
     /// An objective is done, from the game's "ObjectiveUpserted" message. It has no text, but comes
     /// for every contract, tracked or not. Its ids say what it was: `pickup_…` or `dropoff_…`.
     ObjectiveDone { mission: String, objective: String },
     /// Some of a drop-off's cargo was delivered, from the same message. It gives no amount: some
     /// elevators send one a box, others one a batch.
     PartDelivered { mission: String, objective: String },
+    /// Some of a pickup's cargo was called up at a freight elevator, from the same message, but the game
+    /// does not count the pickup as done. With several pickups it often never does.
+    PickupBegun { mission: String, objective: String },
+    /// The player ordered cargo up at a freight elevator's kiosk. The line does not say what. The
+    /// messages above follow for the contracts it is for: within 6 s in the author's logs.
+    CargoOrdered,
     /// The game's version and build, from the head of its log ("FileVersion: 5.0.205.33738" and
     /// "Build(13468618)"), for incident reports.
     GameVersion { version: String, build: Option<String> },
@@ -120,9 +127,9 @@ pub enum ObjectiveState {
 
 impl Notice {
     /// A contract or incident notice stays true later, so one from before the deck connected is
-    /// still worth reading; a refinery or hangar notice is news only when it comes.
+    /// still worth reading; a refinery, hangar or elevator notice is news only when it comes.
     pub fn lasts(&self) -> bool {
-        !matches!(self, Self::RefineryDone { .. } | Self::HangarQueue { .. } | Self::HangarReady)
+        !matches!(self, Self::RefineryDone { .. } | Self::HangarQueue { .. } | Self::HangarReady | Self::CargoOrdered)
     }
 }
 
@@ -214,6 +221,9 @@ const LEFT_CONTRACT: &str = "CompletionType[Abandon] Reason[Player left]";
 /// pickup_<id>_0 - state MISSION_OBJECTIVE_STATE_COMPLETED - created 0 …`. Also sent, in another
 /// state, for each step of progress, but without an amount.
 const OBJECTIVE_UPSERTED: &str = "<ObjectiveUpserted> ";
+/// `<CEntityComponentFreightElevatorUIProvider::FillUnstowRequest> […] <kiosk> - Processed bindings into
+/// transfer request - Entities: 0, Location: … - RequestId: 2, …`.
+const CARGO_ORDERED: &str = "<CEntityComponentFreightElevatorUIProvider::FillUnstowRequest> ";
 /// `<CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [<id>], …,
 /// contractDefinitionId[<id>], objectiveId [<id>], …, position [x: 1.0, y: 2.0, z: 3.0] …`.
 const MARKER: &str = "<CLocalMissionPhaseMarker::CreateMarker> ";
@@ -258,7 +268,7 @@ pub struct Parser {
     /// The contracts whose definition has been sent: a contract has many markers.
     kinds_sent: HashSet<String>,
     /// The place sent for each objective: it has a marker for each elevator, and again at each login.
-    places_sent: HashMap<(String, String), (i64, i64, i64)>,
+    places_sent: HashMap<(String, String), Marked>,
     /// Notices found while reading a line, besides its own.
     pending: Vec<Notice>,
 }
@@ -348,8 +358,14 @@ impl Parser {
                 "MISSION_OBJECTIVE_STATE_INPROGRESS" if objective.starts_with("dropoff_") => {
                     Some(Notice::PartDelivered { mission, objective })
                 }
+                "MISSION_OBJECTIVE_STATE_INPROGRESS" if objective.starts_with("pickup_") => {
+                    Some(Notice::PickupBegun { mission, objective })
+                }
                 _ => None,
             };
+        }
+        if line.contains(CARGO_ORDERED) {
+            return Some(Notice::CargoOrdered);
         }
         if line.contains(END_MISSION) && line.contains(LEFT_CONTRACT) {
             // Someone else leaving a shared contract does not end it for the player.
@@ -379,11 +395,12 @@ impl Parser {
         let objective = bracket_after(line, "objectiveId [").filter(|o| o.starts_with("pickup_") || o.starts_with("dropoff_"))?;
         let at = position(bracket_after(line, "position [")?)?;
         let key = (mission.to_owned(), objective.to_owned());
-        if self.places_sent.insert(key, at) == Some(at) {
+        let zone = bracket_after(line, "zoneHostId [").and_then(|id| id.parse().ok());
+        if self.places_sent.insert(key, (at, zone)) == Some((at, zone)) {
             return None;
         }
         let (x, y, z) = at;
-        Some(Notice::ObjectivePlace { mission: mission.to_owned(), objective: objective.to_owned(), x, y, z })
+        Some(Notice::ObjectivePlace { mission: mission.to_owned(), objective: objective.to_owned(), x, y, z, zone })
     }
 
     /// `<Vehicle Destroyed> Vehicle 'CRUS_Starlifter_C2_100000000001' [100000000001] class
@@ -516,6 +533,9 @@ fn contract(text: &str) -> Option<Notice> {
 fn valid_mission(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && !id.chars().all(|c| c == '0' || c == '-')
 }
+
+/// A marker's position and station number.
+type Marked = ((i64, i64, i64), Option<i64>);
 
 /// `x: -315346.452214, y: 302409.057066, z: -100477.857041`, to the metre.
 fn position(text: &str) -> Option<(i64, i64, i64)> {
@@ -897,7 +917,7 @@ mod tests {
     #[test]
     fn reads_where_cargo_goes_once_an_objective() {
         let mut parser = Parser::default();
-        let place = |objective: &str, x| Notice::ObjectivePlace { mission: "aaaa-1".into(), objective: objective.into(), x, y: 2, z: -3 };
+        let place = |objective: &str, x| Notice::ObjectivePlace { mission: "aaaa-1".into(), objective: objective.into(), x, y: 2, z: -3, zone: Some(1) };
         let line = marker("14:00:00.000", "aaaa-1");
         assert_eq!(parser.line(&line), Some(place("pickup_1", -1)));
         assert_eq!(parser.take_pending(), [Notice::ContractKind { mission: "aaaa-1".into(), definition: "abc".into() }]);
@@ -905,6 +925,8 @@ mod tests {
         assert!(parser.take_pending().is_empty());
         assert_eq!(parser.line(&line.replace("pickup_1", "dropoff_1")), Some(place("dropoff_1", -1)));
         assert_eq!(parser.line(&line.replace("x: -1.0", "x: -70.6")), Some(place("pickup_1", -71))); // Moved.
+        // On another server the station has another number.
+        assert!(matches!(parser.line(&line.replace("zoneHostId [1]", "zoneHostId [2]")), Some(Notice::ObjectivePlace { zone: Some(2), .. })));
         assert_eq!(parser.line(&line.replace("pickup_1", "55e35ab0-b8b6")), None); // Not cargo.
         assert_eq!(parser.line(&line.replace("pickup_1", "pickup_2").replace("y: 2.0", "y: ?")), None);
         assert!(place("pickup_1", -1).lasts());
@@ -916,11 +938,21 @@ mod tests {
         let done = Notice::ObjectiveDone { mission: "0866705c-b720".into(), objective: "pickup_f74ba760_0".into() };
         assert!(done.lasts());
         assert_eq!(Parser::default().line(&line("COMPLETED")), Some(done));
-        assert_eq!(Parser::default().line(&line("INPROGRESS")), None);
+        let begun = Notice::PickupBegun { mission: "0866705c-b720".into(), objective: "pickup_f74ba760_0".into() };
+        assert!(begun.lasts());
+        assert_eq!(Parser::default().line(&line("INPROGRESS")), Some(begun));
+        assert_eq!(Parser::default().line(&line("INPROGRESS").replace("pickup_f74ba760_0", "f74ba760")), None);
         assert_eq!(Parser::default().line(&line("INPROGRESS").replace("pickup_", "dropoff_")), Some(Notice::PartDelivered {
             mission: "0866705c-b720".into(),
             objective: "dropoff_f74ba760_0".into(),
         }));
+    }
+
+    #[test]
+    fn reads_cargo_ordered_at_an_elevator() {
+        let line = "<2026-12-28T05:48:18.500Z> [Notice] <CEntityComponentFreightElevatorUIProvider::FillUnstowRequest> [FreightElevatorKioskUIProvider] FreightElevatorKiosk_FreightElevator_Util_HangarLarge_Rund[100000000001] - Processed bindings into transfer request - Entities: 0, Location: 1000000001 - RequestId: 4, ItemBank: 0 [Team_CoreGameplayFeatures][Cargo][Inventory][Missions]";
+        assert_eq!(Parser::default().line(line), Some(Notice::CargoOrdered));
+        assert!(!Notice::CargoOrdered.lasts()); // An order from before the deck connected is no news.
     }
 
     #[test]
