@@ -150,7 +150,7 @@ This is a personal project. Support is given on a best-effort basis.
 ## Building from source
 
 You need:
-- Rust 1.88 or newer.
+- Rust 1.92 or newer.
 - Tauri CLI 2 (`cargo install tauri-cli --version "^2"`).
 
 Then, in the `src-tauri` folder:
