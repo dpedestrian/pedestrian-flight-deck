@@ -185,15 +185,23 @@ let artGeneration = 0; // a new art load makes ship loads still running from the
 /** Called after a ship picture loads, so Settings > Art can show its new state. */
 let onArtChange = null;
 
+/** The ship's name with the class name's short maker code for its maker, as ship sites write it:
+ *  "ANVL F8C Lightning" for ANVL_Lightning_F8C, "Anvil F8C Lightning". */
+function codedName(className, name) {
+  const code = /^[a-z]{3,4}(?=_)/i.exec(className ?? '')?.[0];
+  const model = name?.trim().split(/\s+/).slice(1).join(' ');
+  return code && model ? `${code} ${model}` : null;
+}
 /** The loosened names to try for a ship, longest first: drak_cutlass_black, drake_cutlass_black, drak_cutlass... */
-const shipTries = (className, name) => [className, name].filter(Boolean)
+const shipTries = (className, name) => [className, name, codedName(className, name)].filter(Boolean)
   .flatMap((n) => artKey(n).split('_').map((_, i, parts) => parts.slice(0, parts.length - i)))
   .sort((a, b) => b.length - a.length)
   .map((parts) => parts.join('_'));
 
 /**
- * The player's picture for a ship, by its class name (DRAK_Cutlass_Black) or its name (Drake Cutlass
- * Black): the whole name first, then shorter starts of either (drake_cutlass, drak, drake). The first
+ * The player's picture for a ship, by its class name (DRAK_Cutlass_Black), its name (Drake Cutlass
+ * Black) or that name with the maker's code (codedName): the whole name first, then shorter starts of
+ * each (drake_cutlass, drak, drake). The first
  * time a ship is seen this starts loading its picture and returns nothing, so the kind's picture
  * shows for that moment.
  */

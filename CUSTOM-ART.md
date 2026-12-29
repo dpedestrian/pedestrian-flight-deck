@@ -94,7 +94,8 @@ A picture for each ship
 
 Put a picture in the ships folder, named after the ship. Either name works: the ship's name, such
 as "Drake Cutlass Black", or its class name, the name the game uses inside, such as
-DRAK_Cutlass_Black. When you're in the ship, Settings > Art shows both. Any picture type works:
+DRAK_Cutlass_Black. When you're in the ship, Settings > Art shows both. The ship's name with the
+maker's short code works too: anvl-f8c-lightning for "Anvil F8C Lightning". Any picture type works:
 ships\Drake Cutlass Black.png, ships\drake-cutlass-black.jpg, ships\MISC_Hull_C.glb...
 
 A shorter start of a name covers more ships: ships\Drake Cutlass is used for every Cutlass that
