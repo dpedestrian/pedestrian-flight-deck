@@ -464,6 +464,26 @@ fn log_window_error(message: String) {
     crash::note_window_error(&message);
 }
 
+/// The websites credited in Settings > About. The window can only name one of them.
+fn source_site(site: &str) -> Option<&'static str> {
+    match site {
+        "wiki" => Some("https://api.star-citizen.wiki/"),
+        "fleetyards" => Some("https://fleetyards.net/"),
+        _ => None,
+    }
+}
+
+/// Opens a credited website in the player's own browser, when they click its link.
+#[tauri::command]
+async fn open_source_site(site: String) -> Result<(), String> {
+    let address = source_site(&site).ok_or("Unknown site")?;
+    std::process::Command::new("explorer")
+        .arg(address)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Could not open the site: {e}"))
+}
+
 /// Opens the folder with the crash log in File Explorer.
 #[tauri::command]
 async fn open_log_folder() -> Result<(), String> {
@@ -508,7 +528,8 @@ fn main() {
             open_art_folder,
             last_run,
             log_window_error,
-            open_log_folder
+            open_log_folder,
+            open_source_site
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Pedestrian Flight Deck")

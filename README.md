@@ -45,7 +45,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Sound off, tones only, or spoken call-outs, with a volume control. Speech uses a voice installed in Windows.
 
 **Notices and records** (from the game's log)
-- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts. With the optional Star Citizen Wiki lookup, also the company, reputation and station facilities, and the shortest route for the hauling contracts you tick. When you order cargo at a freight elevator, the deck shows which contract it is for, if the game's log names one.
+- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts. With the optional Star Citizen Wiki lookup, also the company, reputation and station facilities, and the shortest route for the hauling contracts you tick. With the FleetYards.net lookup too, the Load master view plans where each contract's boxes go in the ship, so that what leaves first is not behind the rest: a plan, as the deck cannot see your hold. When you order cargo at a freight elevator, the deck shows which contract it is for, if the game's log names one.
 - Hangar queue and hangar ready notices; finished refinery jobs.
 - Incident log: crimes against you, your ships destroyed or disabled, deaths, missile warnings and restricted areas. Copy or save an incident to attach to a bug report.
 - Session recording (the red dot on the Actions bar), with a summary of where you went and what happened (the film strip).
@@ -128,7 +128,7 @@ A recording holds what the game's telemetry sent during the session: your ship, 
 **What leaves your PC**
 - Nothing, unless you use one of the three lookups below. All are off by default.
 - **New version check:** when you click "Check for a new version" in Settings > About, or once a day if you turn on "Check once a day" there, the deck asks GitHub (`api.github.com`) for this project's version numbers. This shows GitHub your IP address and the app's name, and nothing else. The deck only tells you about a newer version: it never downloads or installs one, and shows no text or link from the answer.
-- **FleetYards.net:** with "Look up ship cargo grids on FleetYards.net" on in Settings > General, when you have ticked hauling contracts or open the Route view in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for the cargo grids of the ship you are in or chose there. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
+- **FleetYards.net:** with "Look up ship cargo grids on FleetYards.net" on in Settings > General, when you have ticked hauling contracts or open the Route or Load master view in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for the cargo grids of the ship you are in or chose there. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
 - **Star Citizen Wiki:** with "Look up contracts and stations on the Star Citizen Wiki" on in Settings > General, the deck asks the Star Citizen Wiki (`api.star-citizen.wiki`), a community site, about the contracts in the list, finished ones too. It sends the id of each kind of contract, which is the same for every player who takes it, or the contract's title if the wiki does not have that id, and downloads the wiki's whole list of stations. Routes are worked out on your PC: your location and your route are never sent. It keeps the answers and asks for a new game version at most once a day. Like any web request, this also shows the wiki your IP address and the app's name and version, so the wiki could tell which kinds of contract someone at that address takes. Nothing else about you, your game or your session is sent. The wiki is run independently, and its data comes from the game files.
 
 Nothing is uploaded anywhere else. There are no analytics, no tracking, no advertising and no accounts. Incident reports and recordings stay on your PC unless you choose to share them yourself.
@@ -176,6 +176,15 @@ Note that a debug build uses the same data folder as the installed app, and on i
 ## Forks
 
 Forks are welcome under the licence. If you publish a modified version, please give it a different name and branding, mark it as unofficial, and don't present it as the official Pedestrian Flight Deck. The BSD 3-Clause licence does not allow the author's name to be used to endorse or promote your version. The Star Citizen SDK terms also apply to your fork, including its naming and notice rules.
+
+## Credits
+
+The optional lookups use data from two community sites:
+
+- [Star Citizen Wiki API](https://api.star-citizen.wiki): contracts, reputation, stations and their facilities.
+- [FleetYards.net](https://fleetyards.net): ship cargo grids and docking sizes.
+
+With thanks to the people who run them. Both are independent: they don't run or endorse this project.
 
 ## Licence
 

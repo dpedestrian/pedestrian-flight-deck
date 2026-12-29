@@ -35,6 +35,9 @@ pub struct ShipCargo {
     pub holds: Vec<Hold>,
     /// FleetYards' docking size, "XS" to "XL", if it tells.
     pub dock: Option<&'static str>,
+    /// The ends of the ship with a ramp or cargo door, "front" and "rear", as far as the names of its
+    /// doors tell. Many are just "ramp".
+    pub ramps: Vec<&'static str>,
 }
 
 /// One cargo grid. Its size is in 1.25 m cells: `x` and `y` across the floor, `z` up.
@@ -48,6 +51,21 @@ pub struct Hold {
     /// not used: they disagree with maxContainerSize and the game (a 2 SCU maximum for the Cutlass
     /// main grid, a 32 SCU minimum for the Hull C, which takes smaller boxes too).
     pub max_box: u32,
+    /// Where it is in the ship, or none if FleetYards does not say or it does not stand upright: the
+    /// Hull C, for one, carries its boxes outside, on their sides.
+    pub place: Option<HoldPlace>,
+}
+
+/// The middle of a cargo grid, in metres from the middle of the ship.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HoldPlace {
+    /// Negative is left.
+    pub across: f64,
+    /// Negative is towards the front.
+    pub along: f64,
+    pub height: f64,
+    /// Whether the grid is a quarter turn round: its `x` is along the ship, and its `y` across.
+    pub turned: bool,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +85,14 @@ struct Model {
 #[serde(rename_all = "camelCase")]
 struct Metrics {
     dock_size: Option<String>,
+    #[serde(default)]
+    hull_doors: Vec<Door>,
+}
+
+#[derive(Deserialize)]
+struct Door {
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +102,12 @@ struct RawHold {
     dimensions: Dimensions,
     #[serde(default)]
     max_container_size: Option<Size>,
+    /// Across (right), up, along (to the rear), in metres.
+    #[serde(default)]
+    position: Option<Vec<f64>>,
+    /// A quaternion: x, y, z, w.
+    #[serde(default)]
+    orientation: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +133,33 @@ fn cells(metres: f64) -> u32 {
     (metres / CELL_M).round().max(0.0) as u32
 }
 
+fn hold_place(position: Option<&[f64]>, orientation: Option<&[f64]>) -> Option<HoldPlace> {
+    let &[across, height, along] = position? else { return None };
+    let &[x, y, z, w] = orientation? else { return None };
+    // Where the grid's own up and across point once it is turned. Some are upside down, which is as good.
+    let up = 1.0 - 2.0 * (x * x + z * z);
+    let across_stays = 1.0 - 2.0 * (y * y + z * z);
+    let across_to_along = 2.0 * (x * z - w * y);
+    let straight = |part: f64| part.abs() > 0.99;
+    let turned = straight(across_to_along);
+    (straight(up) && (turned || straight(across_stays))).then_some(HoldPlace { across, along, height, turned })
+}
+
+/// The ends of the ship that the names of its doors give: "hardpoint_door_rear", "hardpoint_front_ramp".
+/// Airlocks and lifts have words of their own and do not count.
+fn ramps(doors: &[Door]) -> Vec<&'static str> {
+    let at = |end: &str| {
+        doors.iter().any(|door| {
+            let name = door.name.to_ascii_lowercase();
+            let words: Vec<&str> = name.split('_').collect();
+            words.contains(&end)
+                && (words.contains(&"ramp") || words.contains(&"door"))
+                && !["airlock", "docking", "elevator", "lift", "interior", "inner"].iter().any(|w| words.contains(w))
+        })
+    };
+    ["front", "rear"].into_iter().filter(|end| at(end)).collect()
+}
+
 fn ship_cargo(model: Model) -> ShipCargo {
     let holds: Vec<Hold> = model
         .cargo_holds
@@ -111,6 +170,7 @@ fn ship_cargo(model: Model) -> ShipCargo {
             y: cells(h.dimensions.y),
             z: cells(h.dimensions.z),
             max_box: h.max_container_size.as_ref().map_or(32, |s| s.size.round() as u32),
+            place: hold_place(h.position.as_deref(), h.orientation.as_deref()),
         })
         .collect();
     let dock = match model.metrics.dock_size.as_deref() {
@@ -121,7 +181,7 @@ fn ship_cargo(model: Model) -> ShipCargo {
         Some("extra_large") => Some("XL"),
         _ => None,
     };
-    ShipCargo { name: model.name, slug: model.slug, scu: holds.iter().map(|h| h.scu).sum(), holds, dock }
+    ShipCargo { name: model.name, slug: model.slug, scu: holds.iter().map(|h| h.scu).sum(), holds, dock, ramps: ramps(&model.metrics.hull_doors) }
 }
 
 /// FleetYards' usual id for a class name: "DRAK_Cutlass_Black" is "drak-cutlass-black". Some
@@ -210,17 +270,40 @@ mod tests {
     #[test]
     fn reads_holds_in_cells() {
         // Trimmed from FleetYards' answer for the Cutlass Black.
-        let json = r#"{"name":"Cutlass Black","slug":"drak-cutlass-black","scIdentifier":"drak_cutlass_black","other":1,"metrics":{"dockSize":"small","size":"medium"},
+        let json = r#"{"name":"Cutlass Black","slug":"drak-cutlass-black","scIdentifier":"drak_cutlass_black","other":1,"metrics":{"dockSize":"small","size":"medium","hullDoors":[{"name":"hardpoint_door_right","health":1},{"name":"hardpoint_door_rear"}]},
             "cargoHolds":[
               {"limits":{"max":{"capacity":2},"min":{"capacity":1}},"capacity":40,"dimensions":{"x":5,"y":6.25,"z":2.5},
-               "maxContainerSize":{"size":16,"dimensions":{"x":5,"y":2.5,"z":2.5}},"name":"hardpoint_cargogrid_main"},
+               "maxContainerSize":{"size":16,"dimensions":{"x":5,"y":2.5,"z":2.5}},"name":"hardpoint_cargogrid_main",
+               "position":[0,-2,4.5],"orientation":[0,-1,0,0]},
               {"limits":{"min":{"capacity":32}},"capacity":6,"dimensions":{"x":1.25,"y":3.75,"z":2.5},"maxContainerSize":{"size":2}}]}"#;
         let ship = ship_cargo(serde_json::from_str(json).unwrap());
         assert_eq!(ship.slug, "drak-cutlass-black");
         assert_eq!(ship.scu, 46.0);
         assert_eq!(ship.dock, Some("S"));
-        assert_eq!(ship.holds[0], Hold { scu: 40.0, x: 4, y: 5, z: 2, max_box: 16 });
-        assert_eq!(ship.holds[1], Hold { scu: 6.0, x: 1, y: 3, z: 2, max_box: 2 });
+        assert_eq!(ship.ramps, ["rear"]);
+        assert_eq!(ship.holds[0], Hold { scu: 40.0, x: 4, y: 5, z: 2, max_box: 16, place: Some(HoldPlace { across: 0.0, along: 4.5, height: -2.0, turned: false }) });
+        assert_eq!(ship.holds[1], Hold { scu: 6.0, x: 1, y: 3, z: 2, max_box: 2, place: None });
+    }
+
+    #[test]
+    fn reads_ends_from_door_names() {
+        let ends = |names: &[&str]| ramps(&names.iter().map(|n| Door { name: (*n).into() }).collect::<Vec<_>>());
+        assert_eq!(ends(&["hardpoint_rear_ramp", "hardpoint_front_door_left", "hardpoint_front_ramp"]), ["front", "rear"]);
+        assert!(ends(&["hardpoint_ramp", "hardpoint_door_rear_airlock", "hardpoint_front_lift", "door_FrontElevator"]).is_empty());
+    }
+
+    #[test]
+    fn places_only_upright_holds() {
+        let at = Some([1.0, 2.0, 3.0].as_slice());
+        let turned = |q: [f64; 4]| hold_place(at, Some(&q)).map(|p| p.turned);
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(turned([0.0, 0.0, 0.0, 1.0]), Some(false));
+        assert_eq!(turned([0.0, -h, 0.0, h]), Some(true)); // The Caterpillar's modules.
+        assert_eq!(turned([0.0, 0.0, 1.0, 0.0]), Some(false)); // The RAFT's, upside down.
+        assert_eq!(turned([h, 0.0, 0.0, h]), None); // The Hull C's, on their sides.
+        assert_eq!(turned([0.0, 0.0, 0.4, 0.92]), None); // The Hull B's, at an angle.
+        assert_eq!(hold_place(None, Some(&[0.0, 0.0, 0.0, 1.0])), None);
+        assert_eq!(hold_place(at, None), None);
     }
 
     /// Calls FleetYards.net: run by hand with `cargo test -- --ignored live_lookup`.
@@ -232,6 +315,8 @@ mod tests {
         // Their ids differ from the class names: found by a name search.
         let c2 = lookup("CRUS_Starlifter_C2", "Crusader C2 Hercules Starlifter", "Crusader Industries").unwrap();
         assert_eq!((c2.slug.as_str(), c2.dock), ("crus-c2-hercules", Some("L")));
+        assert_eq!(c2.ramps, ["front", "rear"]);
+        assert_eq!(cutlass.ramps, ["rear"]);
         let centaurus = lookup("RSI_Constellation_Mk5_Centaurus", "RSI Constellation Mk V Centaurus", "Roberts Space Industries").unwrap();
         assert_eq!(centaurus.holds[0].max_box, 32);
         // FleetYards calls it rsi_aurora_gs_mr: found by its name.

@@ -1807,6 +1807,7 @@ const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 const SHIPS_KEY = 'ships-seen';
 const SHIP_CARGO_KEY = 'ship-cargo';
 const PLAN_SHIP_KEY = 'cargo-ship';
+const SHIP_CARGO_FORMAT = 3; // Raised when the deck asks for more: older answers are asked for again.
 const SHIP_CARGO_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const LOOKUP_RETRY_MS = 60 * 60 * 1000;
 const LIMITS = [1, 2, 4, 8, 16, 32];
@@ -1819,7 +1820,7 @@ const readObject = (key) => {
   }
 };
 let shipsSeen = readObject(SHIPS_KEY); // class name -> { name, manufacturer, at }, live ships only
-let shipCargo = readObject(SHIP_CARGO_KEY); // class name -> { at, data } or { at, error }
+let shipCargo = readObject(SHIP_CARGO_KEY); // class name -> { at, format, data } or { at, error }
 let planShip = localStorage.getItem(PLAN_SHIP_KEY);
 let currentShip = null; // { cls, name, manufacturer } of the ship in the newest frame
 let lookingUp = null;
@@ -2004,10 +2005,10 @@ function shipHolds(ship) {
   return holds.length ? holds.reduce((sum, h) => sum + h.x * h.y * h.z, 0) : null;
 }
 /** Whether the last answer about a ship is recent. One from before the deck asked for the docking size
- *  counts as old. */
+ *  or for the places of the grids and ramps counts as old. */
 function shipIsFresh(ship) {
   const cached = shipCargo[ship.cls];
-  return Boolean(cached && (cached.error || (cached.data && 'dock' in cached.data)) && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS));
+  return Boolean(cached && (cached.error || cached.format === SHIP_CARGO_FORMAT) && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS));
 }
 function refreshShip(ship) {
   if (settings.fleetyards && ship && !lookingUp && !shipIsFresh(ship)) lookUpShip(ship);
@@ -2206,6 +2207,11 @@ function drawRoute() {
     const panel = $('cargo-plan');
     keepFocus(panel, () => buildPlan(route), () => $('contracts-done'));
   }
+  const stowage = currentStowage(route); // Also with the window closed: it notes where cargo goes as it is loaded.
+  if ($('contracts-dialog').open && !$('pane-load').hidden) {
+    const load = $('load-view');
+    keepFocus(load, () => buildLoad(load, route, stowage), () => load.querySelector('[data-focus]') ?? $('contracts-done'));
+  }
   drawNextStop(route);
   if (route && route.ready.length + route.left.length) refreshShip(route.ship);
 }
@@ -2383,6 +2389,358 @@ function buildRoute(pane, route) {
   });
 }
 
+// ---- The Load master view (loadmaster.js finds the places): for each stop of the route, what to load in
+// which order, where it goes, and what is in the way. The deck cannot see the hold. It takes cargo to be
+// where the plan had it when it came on board, unless the player says it is elsewhere.
+const LOAD_END_KEY = 'load-from';
+let loadEnds = readObject(LOAD_END_KEY); // class name -> 'front' or 'rear', as the player chose
+/** Ships whose doors FleetYards calls only "ramp", from their pages on the Star Citizen Wiki
+ *  (starcitizen.tools, read December 2026). The Ironclads' top door is left out: most loading is by the ramp. */
+const WIKI_RAMPS = { drak_ironclad: 'front', drak_ironclad_assault: 'front', drak_corsair: 'rear', crus_spirit_c1: 'rear' };
+/** Which end a ship is loaded from, and who says so: { end, from }. `end` is null if no source tells, or if
+ *  there are ramps at `both` ends: then the player chooses. */
+function rampOf(ship) {
+  if (['front', 'rear'].includes(loadEnds[ship.cls])) return { end: loadEnds[ship.cls], from: 'chosen by you' };
+  const ramps = shipCargo[ship.cls]?.data?.ramps ?? [];
+  if (ramps.length === 1) return { end: ramps[0], from: 'from FleetYards.net' };
+  if (ramps.length > 1) return { end: null, both: true };
+  const listed = WIKI_RAMPS[ship.cls.toLowerCase()];
+  return listed ? { end: listed, from: 'from the Star Citizen Wiki' } : { end: null };
+}
+const loadEnd = (ship) => rampOf(ship).end;
+const stowagePlans = new Map(); // The last few, by what they were made from: planning again takes a while.
+let loadStop = { key: '', at: 0, loaded: false }; // The stop shown, and whether after its loading.
+
+/**
+ * The load plan for the route, or null if there is no route or ship to plan for:
+ * { why } if there is no plan: 'end' (which end the ramp is at is not known), 'outside', 'limit', 'where'
+ * (`unknown`: contracts on board, not known where), 'full'; else { rows, units, plan }. A unit is one
+ * contract's cargo for one drop-off: { contract, boxes, scu, good, to }.
+ */
+function currentStowage(route) {
+  if (!route?.plan?.stops || !route.ship || route.capacity === null) return null;
+  const { ready, ship } = route;
+  const holds = goodHolds(shipCargo[ship.cls].data);
+  const end = loadEnd(ship);
+  if (!loadRows(holds, 'rear')) return { why: 'outside' };
+  if (!end) return { why: 'end' };
+  // One behind the other across the full width, or with wide grids in two if only that fits or if it
+  // leaves less to move. What is on board already stays where it is, so then the choice is made.
+  const made = ready.map((r) => r.begun && r.c.cargo.stow).find((s) => s?.cls === ship.cls && s.pieces);
+  const plans = [false, true].filter((halves) => !made || Boolean(made.halves) === halves).map((halves) => stowageWith(route, end, loadRows(holds, end, halves), halves));
+  const best = plans.reduce((a, b) => ((b.plan?.moved ?? Infinity) < (a.plan?.moved ?? Infinity) ? b : a));
+  best.note?.();
+  return best;
+}
+/** One way to plan it, with `note` to keep where the cargo goes, if that way is chosen. */
+function stowageWith(route, end, rows, halves) {
+  const { ready, ship } = route;
+  const noLimit = ready.filter((r) => !r.info.limit);
+  if (noLimit.length) return { why: 'limit', contracts: noLimit };
+
+  const units = {};
+  const stops = route.plan.stops.map(() => ({ load: [], unload: [] }));
+  const ownOf = ready.map((r, c) => {
+    const dropStop = (i) => route.plan.stops.findIndex((s) => s.unload.some(([o, k]) => o === c && k === i));
+    const parts = r.amounts.every((n) => n !== null)
+      ? r.drops.map((s, i) => ({ key: s.key, scu: r.amounts[i], good: s.load?.commodity ?? r.good, to: s.place.name, stop: dropStop(i) }))
+      : [{ key: 'all', scu: r.total, good: r.good, to: r.drops.map((s) => s.place.name).join(' + '), stop: Math.max(...r.drops.map((_, i) => dropStop(i))) }];
+    return parts.filter((p) => p.scu > 0).map((p) => ({ ...p, id: `${r.id} ${p.key}` }));
+  });
+  const out = [];
+  const unknown = [];
+  const settle = [];
+  const aboard = [];
+  ready.forEach((r, c) => {
+    const kept = r.c.cargo.stow?.cls === ship.cls ? r.c.cargo.stow : null;
+    if (r.begun && kept?.out) { out.push(r); return; }
+    for (const u of ownOf[c]) {
+      units[u.id] = { contract: r, boxes: splitBoxes(u.scu, r.info.limit), scu: u.scu, good: u.good, to: u.to };
+      stops[u.stop].unload.push(u.id);
+    }
+    if (!r.begun) {
+      const first = route.plan.stops.findIndex((s) => s.load.some(([o]) => o === c));
+      stops[first].load.push(...ownOf[c].map((u) => u.id));
+      return;
+    }
+    const row = rows.length === 1 ? 0 : kept?.row;
+    if (!rows[row]) { unknown.push(r); return; }
+    const pieces = kept?.end === end && Boolean(kept.halves) === halves ? ownOf[c].map((u) => goodPieces(kept.pieces?.[u.key], rows)) : [null];
+    if (pieces.every(Boolean)) aboard.push(...pieces.flatMap((list, i) => list.map((p) => ({ ...p, unit: ownOf[c][i].id }))));
+    else settle.push({ r, row, hold: kept?.hold ?? null, own: ownOf[c], order: kept?.order ?? 0 });
+  });
+  if (unknown.length) return { why: 'where', rows, contracts: unknown };
+  // Cargo that has just come on board, or that the player has just placed: next to what is there already.
+  let over = false;
+  const settled = [];
+  for (const { r, row, hold, own, order } of settle.sort((a, b) => a.order - b.order)) {
+    const pieces = {};
+    for (const u of [...own].sort((a, b) => b.stop - a.stop)) {
+      const put = putInto(rows, aboard, u.id, units[u.id].boxes, row, hold);
+      aboard.push(...put.pieces);
+      pieces[u.key] = put.pieces.map(({ unit, ...p }) => p);
+      if (boxCount(put.left)) over = true;
+    }
+    if (over) break; // Not kept: the plan has no room for it as it is.
+    settled.push([r, { cls: ship.cls, end, halves, row, hold, order, pieces }]);
+  }
+  const keep = () => {
+    for (const [r, stow] of settled) r.c.cargo = { ...r.c.cargo, stow };
+    if (settled.length && contractsSaved) store(CONTRACTS_KEY, JSON.stringify(contracts));
+  };
+  if (over) return { why: 'full', rows, onBoard: ready.filter((r) => r.begun), out };
+  const input = { rows, units: Object.fromEntries(Object.entries(units).map(([id, u]) => [id, { boxes: u.boxes, scu: u.scu }])), stops, aboard };
+  const key = JSON.stringify(input);
+  if (!stowagePlans.has(key)) {
+    if (stowagePlans.size > 10) stowagePlans.clear();
+    stowagePlans.set(key, planStowage(input));
+  }
+  const plan = stowagePlans.get(key);
+  const onBoard = ready.filter((r) => r.begun && !out.includes(r));
+  if (!plan) return { why: 'full', rows, onBoard, out };
+  const note = () => {
+    keep();
+    // Noted for when it comes on board. Kept with the contract, which is saved when that happens.
+    plan.steps.flatMap((s) => s.load).reverse().forEach(({ unit, row, hold }, i, list) => {
+      const { c } = units[unit].contract;
+      c.cargo = { ...c.cargo, stow: { cls: ship.cls, end, halves, row, hold, order: list.length - i } };
+    });
+  };
+  return { rows, units, plan, onBoard, out, note };
+}
+/** Pieces as kept with a contract, if they still make sense for these rows, else null. */
+function goodPieces(pieces, rows) {
+  if (!Array.isArray(pieces) || pieces.length === 0) return null;
+  const good = pieces.every((p) => {
+    const hold = rows[p?.row]?.holds.find((h) => h.index === p.hold);
+    return hold && hold.rank === p.rank && p.from >= 0 && p.length > 0 && p.from + p.length <= hold.y && p.boxes && typeof p.boxes === 'object';
+  });
+  return good ? pieces : null;
+}
+const nameOf = (r) => r.c.letter ?? titleOf(r.c);
+const rowWords = (row) => ({ Hold: 'the hold', Left: 'left bay', Middle: 'middle bay', Right: 'right bay' }[row.name] ?? row.name.toLowerCase());
+
+/** Asks or shows which bay a contract on board is in. */
+function drawWhere(parent, r, rows, cls) {
+  const label = element('label', parent);
+  drawLetter(label, r.c);
+  element('span', label, `${r.good}${r.c.letter ? '' : ` (${titleOf(r.c)})`} is in`);
+  const pick = element('select', label);
+  pick.dataset.focus = `where ${r.id}`;
+  const kept = r.c.cargo.stow?.cls === cls ? r.c.cargo.stow : null;
+  const now = kept?.out ? 'out' : rows[kept?.row] ? String(kept.row) : '';
+  for (const [value, text] of [...(now ? [] : [['', 'choose…']]), ...rows.map((row, i) => [String(i), rowWords(row)]), ['out', 'several places: leave it out']]) {
+    const option = element('option', pick, text);
+    option.value = value;
+    option.selected = value === now;
+  }
+  pick.addEventListener('change', () => {
+    if (pick.value) setCargo(r.id, { stow: pick.value === 'out' ? { cls, out: true } : { cls, row: Number(pick.value), order: Date.now() } });
+  });
+}
+
+function buildLoad(pane, route, stowage) {
+  pane.replaceChildren();
+  const say = (text, className = 'quiet') => { const p = element('p', pane, text); p.className = className; return p; };
+  if (!settings.fleetyards || !wikiOn()) {
+    say(contractsSaved ? 'The load master needs the FleetYards.net lookup, for the ship\'s cargo grids, and the Star Citizen Wiki lookup, for the route. Turn them on in Settings › General.'
+      : 'Loads are planned only for your own contracts, not for mock data or a replay.');
+    return;
+  }
+  const opts = element('div', pane);
+  opts.className = 'opts';
+  drawShipChoice(opts);
+  const ship = chosenShip();
+  if (!ship) { say('Board a ship once while connected, and it can be chosen here.'); return; }
+  const outside = stowage?.why === 'outside';
+  if (!outside) {
+    const ends = element('div', opts);
+    ends.className = 'ends';
+    ends.setAttribute('role', 'group');
+    ends.setAttribute('aria-label', 'Where the ship\'s cargo ramp is');
+    element('span', ends, 'Ramp at the');
+    for (const end of ['front', 'rear']) {
+      const button = element('button', ends, end);
+      button.type = 'button';
+      button.dataset.focus = `end ${end}`;
+      button.setAttribute('aria-pressed', String(loadEnd(ship) === end));
+      button.addEventListener('click', () => {
+        loadEnds = { ...loadEnds, [ship.cls]: end };
+        store(LOAD_END_KEY, JSON.stringify(loadEnds));
+        drawRoute();
+      });
+    }
+    const { from } = rampOf(ship);
+    if (from) element('small', ends, from);
+  }
+  if (!route?.plan?.stops) {
+    say(route?.ready.length || route?.left.length ? 'There is no route for the ticked contracts: the Route view says why.' : 'Tick cargo contracts in the Contracts view to plan a load.');
+    return;
+  }
+  if (!stowage) {
+    say(lookingUp === ship.cls ? `Looking up the ${ship.name} on FleetYards.net… (this can take up to a minute)` : `The deck has no cargo grids for the ${ship.name}.`);
+    return;
+  }
+  if (route.left.length) say(`Not in the route, so not in this plan: ${route.left.map(nameOf).join(', ')}. The Route view says why.`, 'warning');
+  const loose = listedContracts().filter(([, c]) => !c.cargo?.plan && !c.ended && isCargoContract(c)
+    && (c.cargo?.aboard?.length || Object.keys(c.called ?? {}).length || stopsOf(c).pickups.some((s) => s.state === 'complete')));
+  if (loose.length) say(`Not ticked, but some of it may be on board: ${loose.map(([, c]) => nameOf({ c })).join(', ')}. This plan keeps no room for it.`, 'warning');
+  if (stowage.out?.length) say(`Left out: ${stowage.out.map(nameOf).join(', ')}. This plan keeps no room for it.`, 'warning');
+  const { why, rows, units, plan } = stowage;
+  const whereIs = (list) => {
+    const box = element('div', pane);
+    box.className = 'opts';
+    for (const r of list) drawWhere(box, r, rows, ship.cls);
+  };
+  if (why === 'end') { say(rampOf(ship).both ? `The ${ship.name} has ramps at both ends. Choose the one you load through, above.`
+    : `Which end do you load the ${ship.name} from? Choose it above: the deck's sources do not say where its ramp is.`, 'warning'); return; }
+  if (outside) { say(`The ${ship.name} carries its boxes outside, or FleetYards.net does not say where its grids are, so there is no plan of what goes behind what.`); return; }
+  if (why === 'limit') { say(`The largest box of ${stowage.contracts.map(nameOf).join(', ')} is not known. Choose it in the Contracts view.`, 'warning'); return; }
+  if (why === 'where') {
+    say('Some cargo came on board without a plan. Where is it?', 'warning');
+    whereIs(stowage.contracts);
+    return;
+  }
+  if (why === 'full') {
+    const fits = route.plan.held <= route.capacity && boxCount(packBoxes(fullestLoad(route).boxes, goodHolds(shipCargo[ship.cls].data)).left) === 0;
+    say(fits ? `These loads fit the ${ship.name}, but not with a part of a bay for each contract. Untick one, or load without this plan: boxes show only their goods, not their contract.`
+      : `By the deck's estimate these boxes do not fit the ${ship.name}'s grids. Untick a contract. The cargo plan in the Route view has the details.`, 'warning');
+    whereIs([...stowage.onBoard, ...stowage.out]);
+    return;
+  }
+
+  const key = route.plan.stops.map((s) => placeKey(route.places[s.at])).join('|');
+  if (loadStop.key !== key) loadStop = { key, at: 0, loaded: false };
+  const show = (at, loaded = false) => { loadStop = { key, at, loaded }; drawRoute(); };
+  const boxes = (id) => boxText(units[id].boxes);
+  const split = element('div', pane);
+  split.className = 'split';
+  const list = element('ol', split);
+  route.plan.stops.forEach((stop, i) => {
+    const step = plan.steps[i];
+    const place = stopPlace(route, stop);
+    const item = element('li', list);
+    if (i === loadStop.at) item.className = 'next';
+    item.addEventListener('click', () => show(i));
+    const number = element('button', item, String(i + 1));
+    number.type = 'button';
+    number.className = 'n';
+    number.dataset.focus = `stop ${i}`;
+    number.setAttribute('aria-label', `Show stop ${i + 1}, ${place.name}`);
+    if (i === loadStop.at) number.setAttribute('aria-current', 'true');
+    const name = element('span', item, place.name);
+    name.className = 'stop';
+    if (place.where) element('small', name, place.where);
+    const line = (what, id, text, ...notes) => {
+      const row = element('div', item);
+      row.className = 'do';
+      element('small', row, what);
+      drawLetter(row, units[id].contract.c);
+      const words = element('span', row, text);
+      words.className = 'cargo';
+      for (const [note, className = ''] of notes) if (note) element('small', words, note).className = className;
+    };
+    const rowsOf = (id, pieces) => [...new Set(pieces.filter((p) => p.unit === id).map((p) => rows[p.row].holds.find((h) => h.index === p.hold).words))].join(' and ');
+    for (const b of step.blocks) {
+      line('Move', b.unit, `${units[b.unit].good}, ${boxes(b.unit)}`, [`In the way of ${[...new Set(b.of.map((id) => nameOf(units[id].contract)))].join(' and ')}: take it out first, then put it back`, 'warning']);
+    }
+    const gone = Object.keys(units).filter((id) => step.before.some((p) => p.unit === id) && !step.after.some((p) => p.unit === id));
+    for (const id of gone) line('Unload', id, `${units[id].scu} SCU ${units[id].good}`, [`${boxes(id)} · ${rowsOf(id, step.before)}`]);
+    step.load.forEach(({ unit: id, behind }, k) => {
+      const { contract: r, scu, good, to } = units[id];
+      const same = [...new Set(step.after.map((p) => units[p.unit].contract).filter((o) => o !== r && goodsOf(o).some((g) => goodsOf(r).includes(g))))];
+      line(step.load.length > 1 ? `Load ${k + 1}` : 'Load', id, `${r.split ? 'part of ' : ''}${scu} SCU ${good} → ${to}`,
+        [`${boxes(id)} · ${rowsOf(id, step.after)}, ${behind ? `on the ramp side of ${nameOf(units[behind].contract)}` : 'far end from the ramp'}`],
+        [r.split ? `One of ${r.of} pickups: keep the rest of its space free` : ''],
+        [same.length ? `Same goods as ${lettersOf(same)}: the boxes look alike, so keep them apart` : '', 'warning']);
+    });
+    // Further pickups of a contract that is partly on board.
+    for (const c of new Set(stop.load.map(([o]) => o))) {
+      const id = Object.keys(units).find((u) => units[u].contract === route.ready[c]);
+      if (!id || step.load.some((l) => units[l.unit].contract === route.ready[c])) continue;
+      line('Load', id, `more of the ${route.ready[c].total} SCU ${route.ready[c].good}`, [`into the space kept for it · ${rowsOf(id, step.after)}`]);
+    }
+  });
+
+  const step = plan.steps[loadStop.at];
+  const place = stopPlace(route, route.plan.stops[loadStop.at]);
+  const unloads = step.before.some((p) => !step.after.includes(p));
+  const both = unloads && step.load.length > 0;
+  const loaded = !unloads || (both && loadStop.loaded);
+  const view = element('div', split);
+  view.className = 'view';
+  element('h3', view, `${loaded ? step.load.length ? 'After loading' : 'On board' : 'Unloading'} at ${place.name}`);
+  if (both) {
+    const turns = element('div', view);
+    turns.className = 'ends';
+    for (const [text, value] of [['Unloading', false], ['After loading', true]]) {
+      const button = element('button', turns, text);
+      button.type = 'button';
+      button.dataset.focus = `loaded ${value}`;
+      button.setAttribute('aria-pressed', String(loaded === value));
+      button.addEventListener('click', () => show(loadStop.at, value));
+    }
+  }
+  drawHold(view, { rows, units, step, loaded, end: loadEnd(ship) });
+  if (stowage.onBoard.length && rows.length > 1) {
+    say('On board now, by the plan. Change it if you put it elsewhere:');
+    whereIs(stowage.onBoard);
+  }
+  say('A plan, not a view of your hold: the deck cannot see where boxes are. Boxes are an estimate, largest allowed box first. Grids from FleetYards.net.');
+}
+
+/** The grids from above, front of the ship up, with a block for each load. */
+function drawHold(parent, { rows, units, step, loaded, end }) {
+  const mark = (where) => {
+    const node = element('p', parent, where === end ? `Ramp · ${where} of the ship` : `${where === 'front' ? 'Front' : 'Rear'} of the ship`);
+    node.className = where === end ? 'ramp' : 'quiet';
+  };
+  mark('front');
+  const bays = element('div', parent);
+  bays.className = 'bays';
+  const cells = Math.max(...rows.map((row) => row.holds.reduce((sum, h) => sum + h.y, 0)));
+  const unit = Math.min(1.25, 24 / cells); // rem for one cell
+  const pieces = loaded ? step.after : step.before;
+  for (const [r, row] of rows.entries()) {
+    const bay = element('div', bays);
+    bay.className = 'bay';
+    if (rows.length > 1) element('h4', bay, rows.length > 3 ? String(r + 1) : row.name).title = row.name;
+    let beside = null;
+    let rank = null;
+    const ranks = [...new Set(row.holds.map((h) => h.rank))];
+    for (const hold of (end === 'front' ? ranks.reverse() : ranks).flatMap((n) => row.holds.filter((h) => h.rank === n))) {
+      if (hold.rank !== rank) {
+        beside = element('div', bay);
+        beside.className = 'beside';
+        rank = hold.rank;
+      }
+      const grid = element('div', beside);
+      grid.className = 'grid';
+      grid.style.flex = `${hold.x} 1 0`;
+      grid.style.height = `${hold.y * unit}rem`;
+      grid.title = `${hold.x * hold.y * hold.z} SCU, boxes up to ${hold.max_box} SCU`;
+      for (const p of pieces.filter((x) => x.hold === hold.index)) {
+        const { contract, good, to } = units[p.unit];
+        const [state, words] = !loaded && step.blocks.some((b) => b.unit === p.unit) ? ['move', 'Move first']
+          : !loaded && !step.after.includes(p) ? ['out', 'Out now']
+          : loaded && step.load.some((l) => l.unit === p.unit) ? ['new', 'New here'] : ['', `→ ${to}`];
+        const block = element('div', grid);
+        block.className = 'block';
+        if (state) block.dataset.state = state;
+        if (p.length * unit < 5) block.classList.add('short');
+        block.style[end === 'front' ? 'bottom' : 'top'] = `${p.from / hold.y * 100}%`;
+        block.style.height = `${p.length / hold.y * 100}%`;
+        block.title = `${nameOf(contract)}: ${good}, ${boxText(p.boxes)}, to ${to}`;
+        element('b', block, contract.c.letter ?? '');
+        element('span', block, good);
+        element('small', block, boxText(p.boxes));
+        element('em', block, words);
+      }
+    }
+  }
+  mark('rear');
+}
+
 /** The boxes on board at the route's fullest, in the form of plannedLoad(). */
 function fullestLoad(route) {
   const { plan, ready } = route;
@@ -2430,7 +2788,7 @@ async function lookUpShip(ship) {
   drawRoute();
   try {
     const data = await invoke('ship_cargo', { class_name: ship.cls, name: ship.name, manufacturer: ship.manufacturer });
-    shipCargo[ship.cls] = { at: Date.now(), data };
+    shipCargo[ship.cls] = { at: Date.now(), format: SHIP_CARGO_FORMAT, data };
   } catch (error) {
     shipCargo[ship.cls] = { at: Date.now(), error: String(error), data: shipCargo[ship.cls]?.data };
   }
@@ -2856,8 +3214,9 @@ for (const tab of $('contracts-tabs').children) tab.addEventListener('click', ()
 $('contracts-tabs').addEventListener('keydown', (e) => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
   e.preventDefault();
-  const [list, route] = $('contracts-tabs').children;
-  const next = e.key === 'Home' ? list : e.key === 'End' ? route : document.activeElement === list ? route : list;
+  const tabs = [...$('contracts-tabs').children];
+  const step = e.key === 'ArrowRight' ? 1 : -1;
+  const next = e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs.at(-1) : tabs[(tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length];
   next.click();
   next.focus();
 });
@@ -3755,6 +4114,17 @@ for (const id of ['crash-open', 'log-open']) {
       await invoke('open_log_folder');
     } catch (error) {
       setText($(id === 'log-open' ? 'log-problem' : 'crash-text'), String(error));
+    }
+  });
+}
+// The credits' links: the page only says which site, and the backend has the addresses.
+for (const link of document.querySelectorAll('[data-site]')) {
+  link.addEventListener('click', async () => {
+    setText($('site-problem'), '');
+    try {
+      await invoke('open_source_site', { site: link.dataset.site });
+    } catch (error) {
+      setText($('site-problem'), String(error));
     }
   });
 }
