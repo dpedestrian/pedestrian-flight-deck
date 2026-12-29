@@ -3767,7 +3767,7 @@ function drawBanner(frame, waiting) {
     return value != null && level(value) === 'critical' ? [[name, `${name} ${format(value)}`]] : [];
   });
   const found = critical.map(([, text]) => text);
-  if (!waiting && ground.gear) found.unshift(`Gear up, ${or(frame.ship.radar_altitude_m, metres)}`);
+  if (!waiting && ground.gear) found.unshift(`Landing gear, ${or(frame.ship.radar_altitude_m, metres)}`);
   setHidden($('critical'), found.length === 0);
   setText($('critical'), found.length ? `Critical: ${found.join(', ')}` : '');
   if ($('critical').title !== $('critical').textContent) $('critical').title = $('critical').textContent;
@@ -3789,7 +3789,7 @@ function tellBannerChanges(names, waiting) {
     const ended = [...criticalSaid].filter((name) => !now.has(name));
     if (started.length) tellScreenReader(`Critical: ${started.join(', ')}`);
     if (ended.length) tellScreenReader(`${ended.join(', ')} no longer critical`);
-    if (ground.gear && !warningsSaid.gear) tellScreenReader('Gear up');
+    if (ground.gear && !warningsSaid.gear) tellScreenReader('Landing gear');
     if (ground.sink && !warningsSaid.sink) tellScreenReader('Sink rate');
     if (event && event[0] !== eventSaid) tellScreenReader(event[0]);
   }
@@ -4040,7 +4040,7 @@ function playMissile(mode = sound.mode, test = false) {
   if (mode === 'voice') setTimeout(() => say('Missile. Missile.', true), MISSILE_S * 1000);
 }
 // A warning sounds when it comes on and again while it lasts, one at a time.
-const WARNINGS = [['sink', 'Sink rate', 3000], ['gear', 'Gear up', 4000]];
+const WARNINGS = [['sink', 'Sink rate', 3000], ['gear', 'Landing gear', 4000]];
 const WARNING_GAP_MS = 1500;
 const warnedAt = { sink: -Infinity, gear: -Infinity };
 let lastWarning = -Infinity;
@@ -4363,7 +4363,7 @@ $('sound-volume').addEventListener('input', () => setSound({ volume: Number($('s
 $('sound-test').addEventListener('click', () => {
   const mode = sound.mode === 'off' ? 'tones' : sound.mode; // Off still lets the player hear them.
   playCallout('50', mode);
-  setTimeout(() => playWarning('Gear up', mode), 1200);
+  setTimeout(() => playWarning('Landing gear', mode), 1200);
 });
 $('sound-test-combat').addEventListener('click', () => {
   const mode = sound.mode === 'off' ? 'tones' : sound.mode;
