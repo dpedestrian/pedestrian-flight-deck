@@ -5,7 +5,8 @@
 //! - `art/backgrounds/<scene>.<svg|png|jpg|jpeg|webp>` replaces a window background.
 //!
 //! A picture can be an SVG drawing, a PNG or WebP image, or a 3D model (GLB, glTF, OBJ, STL) that
-//! the window draws from above once, when the art loads. This only finds and reads the files.
+//! the window draws from above once and keeps as a flat picture (ui/models.js). This only finds and
+//! reads the files.
 //!
 //! Listing checks each picture (name, size, type) without reading it: the window asks for a
 //! picture's bytes with `read_file` only when it needs it. The main pictures load at start; a ship's
@@ -13,7 +14,7 @@
 //! deck's own art for any file that is missing, unreadable or unusable, so a bad file never leaves a
 //! gap. Nothing here is sent anywhere or copied into recordings.
 
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, path::Path, time::UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -36,7 +37,8 @@ const EXAMPLES: &[(&str, &str)] = &[
 
 const PICTURE_MAX_BYTES: u64 = 512 * 1024;
 const PICTURE_IMAGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
-const MODEL_MAX_BYTES: u64 = 25 * 1024 * 1024;
+/// Models with textures are large. The window checks what is in them against limits of its own.
+const MODEL_MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// Picture types in the order they are tried when there are several for the same picture. A JPG (or
 /// any image without see-through parts) has its plain background taken out by the window.
 const PICTURE_TYPES: &[&str] = &["svg", "png", "webp", "glb", "gltf", "obj", "stl", "jpg", "jpeg"];
@@ -70,6 +72,9 @@ pub struct ArtFile {
     pub format: Option<String>,
     /// A model's type (`glb`, `gltf`, `obj` or `stl`), for its Other side button.
     pub model: Option<String>,
+    /// A model's size and time of change. The window keeps the finished picture for as long as this
+    /// stays the same.
+    pub stamp: Option<String>,
     /// A background, as a data URL.
     pub url: Option<String>,
     /// Why the file is not used, in words for the player.
@@ -78,7 +83,7 @@ pub struct ArtFile {
 
 impl ArtFile {
     fn new(file: String, kind: Option<&'static str>, name: Option<&str>) -> Self {
-        Self { file, kind, name: name.map(str::to_owned), format: None, model: None, url: None, problem: None }
+        Self { file, kind, name: name.map(str::to_owned), format: None, model: None, stamp: None, url: None, problem: None }
     }
     fn problem(mut self, problem: impl Into<String>) -> Self {
         self.problem = Some(problem.into());
@@ -239,8 +244,8 @@ fn picture(folder: &Path, sub: Option<&str>, (stem, extension, file): (String, S
         }
     };
     let limit = picture_limit(&extension);
-    let size = match fs::metadata(&path) {
-        Ok(meta) => meta.len(),
+    let (size, changed) = match fs::metadata(&path) {
+        Ok(meta) => (meta.len(), meta.modified().ok()),
         Err(e) => return art.problem(format!("Could not read the file: {e}")),
     };
     if size == 0 {
@@ -260,7 +265,12 @@ fn picture(folder: &Path, sub: Option<&str>, (stem, extension, file): (String, S
             Ok(_) => {}
         }
     }
-    ArtFile { model: model.then(|| extension.clone()), format: Some(extension), ..art }
+    // Without a time there is no stamp, and the model is drawn each time.
+    let stamp = changed
+        .filter(|_| model)
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|t| format!("{size}-{}", t.as_nanos()));
+    ArtFile { model: model.then(|| extension.clone()), stamp, format: Some(extension), ..art }
 }
 
 fn mime(extension: &str) -> &'static str {
@@ -406,7 +416,7 @@ mod tests {
     fn too_big_says_the_units_of_the_guide() {
         assert_eq!(too_big(600 * 1024, PICTURE_MAX_BYTES), "Too big: 600 KB. The most is 512 KB.");
         assert_eq!(too_big(5 * 1024 * 1024 + 1, BACKGROUND_MAX_BYTES), "Too big: 6 MB. The most is 4 MB.");
-        assert_eq!(too_big(30 * 1024 * 1024, MODEL_MAX_BYTES), "Too big: 30 MB. The most is 25 MB.");
+        assert_eq!(too_big(120 * 1024 * 1024, MODEL_MAX_BYTES), "Too big: 120 MB. The most is 100 MB.");
     }
 
     #[test]
@@ -483,6 +493,12 @@ mod tests {
         assert!(find("onfoot.webp").problem.as_deref().unwrap().contains("not a WEBP image"));
         let model = find("spaceship.glb");
         assert_eq!((model.model.as_deref(), model.format.as_deref(), model.problem.as_deref()), (Some("glb"), Some("glb"), None));
+        assert!(model.stamp.as_deref().unwrap().starts_with("4-"), "a model's size and time: {:?}", model.stamp);
+        assert_eq!(find("gravlev.png").stamp, None);
+        fs::write(folder.join("spaceship.glb"), b"glTF2").unwrap();
+        let changed = read(&folder).into_iter().find(|a| a.file == "spaceship.glb").unwrap();
+        assert_ne!(changed.stamp, model.stamp, "a changed file has another stamp");
+        fs::write(folder.join("spaceship.glb"), b"glTF").unwrap();
         assert_eq!(read_file(&folder, "spaceship.glb").unwrap(), b"glTF");
         let ship = find("ships/DRAK_Cutlass.stl");
         assert_eq!((ship.kind, ship.name.as_deref(), ship.model.as_deref()), (Some("ship"), Some("drak_cutlass"), Some("stl")));

@@ -3,8 +3,10 @@
 // its package ships. A dev tool; not part of the app. Run from the project folder:
 //   cd src-tauri && cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc --locked > ../meta.json
 //   node tools/third-party-licenses.js meta.json licenses/THIRD-PARTY.txt
+// Also the code of others in ui/vendor, listed below by hand with its version and hash.
 // The Star Citizen SDK's own licence and notice are in licenses/starcitizen-sdk.
 'use strict';
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -70,6 +72,40 @@ for (const id of [...shipped].sort((a, b) => {
   ].filter(Boolean).join('\n'));
 }
 
+// The decoders in ui/vendor: they unpack compressed 3D models (ui/modelworker.js). Each file must be the one
+// named here, so that none is added or updated without its version, hash and licence.
+const VENDOR = path.join(__dirname, '..', 'ui', 'vendor');
+const SCRIPTS = [
+  {
+    file: 'draco_decoder_gltf.js',
+    sha256: '920bfa417a9942aa8054c6a1b9ab3f71faf9ed61891cc4011002c97e7fac0e9a',
+    name: 'Draco 1.5.9, decoder for glTF in JavaScript',
+    licence: 'Apache-2.0',
+    source: 'https://github.com/google/draco/blob/1.5.9/javascript/draco_decoder_gltf.js',
+    note: 'Unmodified. Google made the file with Emscripten, whose runtime in it is under the MIT or NCSA licence.',
+    texts: ['draco.txt', 'emscripten.txt'],
+  },
+  {
+    file: 'meshopt_decoder.js',
+    sha256: '7dce355e9aec3dc3898539abe028b4982b3e52867e0a9eb1fa243c85a84ff0a4',
+    name: 'meshoptimizer 1.3, reference decoder in JavaScript',
+    licence: 'MIT',
+    source: 'https://github.com/zeux/meshoptimizer/blob/v1.3/js/meshopt_decoder_reference.js',
+    note: 'Changed in a few lines, as its first lines say.',
+    texts: ['meshoptimizer.txt'],
+  },
+];
+const textOf = (file) => `--- ${file} ---\n${fs.readFileSync(path.join(TEXTS, file), 'utf8').replace(/\r\n/g, '\n').trim()}\n`;
+const wrong = fs.readdirSync(VENDOR).filter((file) => {
+  const known = SCRIPTS.find((s) => s.file === file);
+  return crypto.createHash('sha256').update(fs.readFileSync(path.join(VENDOR, file))).digest('hex') !== known?.sha256;
+});
+if (wrong.length) {
+  console.error(`Not the files listed in SCRIPTS: ${wrong.join(', ')} in ui/vendor. Set the version, hash and licence there.`);
+  process.exit(1);
+}
+const scripts = SCRIPTS.map((s) => [s.name, `Licence: ${s.licence}`, `Source: ${s.source}`, `File: ui/vendor/${s.file}, SHA-256 ${s.sha256}`, s.note, s.texts.map(textOf).join('\n')].join('\n'));
+
 const header = `Third-party software in Pedestrian Flight Deck
 
 Pedestrian Flight Deck is built with the Rust crates listed below. Each is used under its own
@@ -83,6 +119,7 @@ Also built in:
 - Microsoft's WebView2 loader (WebView2LoaderStatic.lib, from the Microsoft.Web.WebView2 SDK,
   linked in by webview2-com-sys); its licence follows the crate list. The WebView2 runtime itself
   is part of Windows and is not shipped with the app.
+${SCRIPTS.map((s) => `- ${s.name} (${s.licence}), to unpack 3D models;\n  its licence follows the crate list.`).join('\n')}
 
 The source code of the crates under the Mozilla Public License 2.0 (MPL-2.0) is available from
 crates.io and from the repositories listed with them below. The app uses them unmodified.
@@ -101,7 +138,7 @@ Source: https://www.nuget.org/packages/Microsoft.Web.WebView2
 --- LICENSE.txt ---
 ${fs.readFileSync(path.join(TEXTS, 'microsoft-webview2.txt'), 'utf8').replace(/\r\n/g, '\n').trim()}
 `;
-fs.writeFileSync(outFile, header + summary.join('\n') + rule + [webview2, ...sections].join(rule));
+fs.writeFileSync(outFile, header + summary.join('\n') + rule + [webview2, ...scripts, ...sections].join(rule));
 const unstated = summary.filter((line) => line.endsWith('not stated'));
 console.log(`${shipped.size} crates written to ${outFile}${unstated.length ? `; no licence stated: ${unstated.join(', ')}` : ''}`);
 console.log(`${Object.keys(UPSTREAM_TEXT).length} crates use a text from tools/licence-texts`);

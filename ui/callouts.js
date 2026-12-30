@@ -26,6 +26,13 @@ const GEAR_WARN_HOLD_MS = 3000; // A sink rate that wavers around the limit must
 // (21.9, 20.3 and 12.9 m/s in these bands). No recording has a crash to say where harm begins.
 const SINK_LIMITS = [[20, 15], [50, 22], [100, 25]]; // [below m, m/s down]
 const SINK_HOLD_MS = 2000;
+// Both warnings need a real descent: the vertical speed and the radar height have to agree, over more than
+// a moment. A dip right after lift-off with the gear just up, one odd reading, or ground that falls away
+// faster than the ship sinks, is none.
+const DESCENT_MIN_M = 3; // By the vertical speed, less what the ship has climbed since.
+const DESCENT_MAX_M = 10; // Counted up to here, so a climb of that much ends any descent.
+const DESCENT_WINDOW_MS = 1000;
+const DESCENT_MIN_WINDOW_MS = 400;
 
 const sinkLimit = (height) => SINK_LIMITS.find(([below]) => height < below)?.[1] ?? null;
 
@@ -44,13 +51,16 @@ function groundWatch() {
   let lastCall = -Infinity;
   let gearUntil = 0;
   let sinkUntil = 0;
+  let sunk = 0; // m, see DESCENT_MIN_M.
+  let heights = []; // [time, height] of the last second.
   const off = { call: null, gear: false, sink: false };
   const reset = () => {
     called = null;
     below = new Map();
     above = new Map();
     lastCall = -Infinity;
-    gearUntil = sinkUntil = 0;
+    gearUntil = sinkUntil = sunk = 0;
+    heights = [];
   };
   reset();
 
@@ -74,6 +84,8 @@ function groundWatch() {
       called = null;
       below.clear();
       above.clear();
+      heights = [];
+      sunk = 0;
     } else {
       // Only the heights already passed: a first reading between a height and its re-arm height
       // is still above it, so that height is called on the way down. Re-arming keeps its margin.
@@ -97,12 +109,23 @@ function groundWatch() {
     }
     if (call) lastCall = now;
 
+    let closing = 0; // How fast the radar height falls, in m/s.
+    if (height != null) {
+      const before = heights.at(-1)?.[0] ?? now;
+      sunk = Math.min(DESCENT_MAX_M, Math.max(0, sunk - (vs * Math.min(now - before, DESCENT_MIN_WINDOW_MS)) / 1000));
+      heights.push([now, height]);
+      heights = heights.filter(([at]) => now - at <= DESCENT_WINDOW_MS);
+      const [at, from] = heights[0];
+      if (now - at >= DESCENT_MIN_WINDOW_MS) closing = ((from - height) * 1000) / (now - at);
+    }
+    const descending = sunk >= DESCENT_MIN_M;
+
     const gearUnsafe = ship.gear != null && ship.gear !== 'Down' && ship.gear !== 'Lowering';
     if (!gearUnsafe) gearUntil = 0;
-    else if (height != null && height < GEAR_WARN_M && vs < -GEAR_WARN_SINK_MS) gearUntil = now + GEAR_WARN_HOLD_MS;
+    else if (height != null && height < GEAR_WARN_M && vs < -GEAR_WARN_SINK_MS && descending && closing > GEAR_WARN_SINK_MS / 2) gearUntil = now + GEAR_WARN_HOLD_MS;
 
     const limit = height == null ? null : sinkLimit(height);
-    if (limit != null && -vs > limit) sinkUntil = now + SINK_HOLD_MS;
+    if (limit != null && -vs > limit && descending && closing > limit / 2) sinkUntil = now + SINK_HOLD_MS;
     if (height == null || height >= GEAR_WARN_M * 1.5) sinkUntil = 0; // Left the ground behind.
 
     return { call, gear: now < gearUntil, sink: now < sinkUntil };

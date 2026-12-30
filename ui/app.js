@@ -15,7 +15,8 @@ function noteError(error, message = String(error)) {
   errorsNoted.add(text);
   invoke('log_window_error', { message: text }).catch(() => {});
 }
-addEventListener('error', (e) => noteError(e.error, `${e.message} (${String(e.filename).split('/').at(-1)}:${e.lineno})`));
+// A resize that is told of one frame late is no error, though browsers report it as one.
+addEventListener('error', (e) => String(e.message).startsWith('ResizeObserver loop') || noteError(e.error, `${e.message} (${String(e.filename).split('/').at(-1)}:${e.lineno})`));
 addEventListener('unhandledrejection', (e) => noteError(e.reason));
 
 const NO_DATA = '—';
@@ -1234,6 +1235,43 @@ addPicture($('figure'), 1, (f) => FIGURES[f.context] ?? FIGURES.OnFoot, (f) => f
 // A ship's own picture from the player's art folder comes first, then the picture for its kind.
 addPicture($('shield-map'), 0.88, (f) => shipPicture(f.ship?.class_name, f.ship?.name) ?? VEHICLES[f.ship?.kind] ?? VEHICLES.spaceship, (f) => f.ship?.health);
 
+/** Changes `seen` at once, and `said`, which only a screen reader gets, every 10 s at most. `urgent` text is said at once. */
+function nowAndThen(seen, said) {
+  said.className = 'visually-hidden';
+  let last = -Infinity;
+  return (text, urgent = false) => {
+    setText(seen, text);
+    if (text && !urgent && performance.now() - last < 10_000) return;
+    last = text ? performance.now() : -Infinity;
+    setText(said, text);
+  };
+}
+// A large model takes a while to draw. From the first second on, the ship view says what is going on,
+// under the deck's own drawing, which shows until the picture is there. A failure shows for a while.
+const SHIP_MODEL_AFTER_MS = 1000;
+const SHIP_MODEL_FAILED_MS = 20_000;
+let shipInView = null;
+const changeShipModel = nowAndThen(...$('ship-model').children);
+let shipModelTimer;
+function drawShipModel() {
+  const model = shipInView && shipModelUnderWay(shipInView.class_name, shipInView.name, shipInView.kind);
+  const now = performance.now();
+  let text = '';
+  if (model?.failed) {
+    if (now - model.at < SHIP_MODEL_FAILED_MS) text = `${model.file} ${model.text}. See Settings\u00a0›\u00a0Art.`;
+  } else if (model) {
+    const early = SHIP_MODEL_AFTER_MS - (now - model.since);
+    clearTimeout(shipModelTimer);
+    if (early > 0) shipModelTimer = setTimeout(drawShipModel, early + 10);
+    else text = `Ship picture: ${model.text}`;
+  }
+  changeShipModel(text, model?.failed);
+}
+updaters.push((f) => {
+  shipInView = f.ship ?? null;
+  drawShipModel();
+});
+
 const hull = $('hull').querySelector('output');
 updaters.push((f) => {
   setText(hull, or(f.ship?.health, percent));
@@ -1739,13 +1777,35 @@ function giveLetters() {
     used.add(c.letter);
   }
 }
-function drawLetter(parent, c) {
-  if (!c.letter) return;
-  const node = element('span', parent, c.letter);
+/** Numbers a contract's drop-offs and sorts them by number: A1, A2 where there are several, else just A.
+ *  The numbers stay with the contract: the game's order changes as it tells more, but a box that was
+ *  loaded as A2 has to stay A2. */
+function tagDrops(c, drops) {
+  const kept = c.tags ?? {};
+  const tags = { ...kept };
+  // A drop-off that only the telemetry told of can turn out to be one the log marks: it keeps its number.
+  for (const s of drops) if (!tags[s.key] && tags[s.textKey]) tags[s.key] = tags[s.textKey];
+  // The game counts them from 0 in their ids, in the mobiGlas's order: dropoff_…_0 is the first.
+  const counted = (key) => (/^dropoff_(?:.*_)?\d{1,2}$/.test(key) ? Number(key.match(/\d+$/)[0]) + 1 : 0);
+  for (const s of drops) {
+    const n = counted(s.key);
+    const taken = Object.values(tags);
+    tags[s.key] ??= n && !taken.includes(n) ? n : Math.max(0, ...taken) + 1;
+  }
+  if (Object.keys(tags).length > Object.keys(kept).length) c.tags = tags;
+  drops.sort((a, b) => tags[a.key] - tags[b.key]);
+  for (const s of drops) s.tag = c.letter ? `${c.letter}${drops.length > 1 ? tags[s.key] : ''}` : null;
+}
+/** A contract's letter, or the tag of one of its drop-offs. */
+function drawLetter(parent, c, tag = c.letter, to = '') {
+  if (!tag) return;
+  const node = tintLoad(element('span', parent, tag), tag); // In colour in the Load master view: see style.css.
   node.className = 'letter';
-  node.title = `Contract ${c.letter}: ${titleOf(c)}`;
+  const words = tag === c.letter ? `Contract ${tag}` : `Drop-off ${tag}${to ? `, ${to}` : ''}`;
+  node.title = `${words}: ${titleOf(c)}`;
   node.setAttribute('role', 'img');
-  node.setAttribute('aria-label', `Contract ${c.letter}`);
+  node.setAttribute('aria-label', words);
+  return node;
 }
 let contractsTimer;
 function saveContracts() {
@@ -1807,7 +1867,7 @@ const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 const SHIPS_KEY = 'ships-seen';
 const SHIP_CARGO_KEY = 'ship-cargo';
 const PLAN_SHIP_KEY = 'cargo-ship';
-const SHIP_CARGO_FORMAT = 3; // Raised when the deck asks for more: older answers are asked for again.
+const SHIP_CARGO_FORMAT = 4; // Raised when the deck asks for more: older answers are asked for again.
 const SHIP_CARGO_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const LOOKUP_RETRY_MS = 60 * 60 * 1000;
 const LIMITS = [1, 2, 4, 8, 16, 32];
@@ -1944,14 +2004,18 @@ const isCargoContract = (c) => /cargo|haul|shipment|freight/i.test(c.title)
   || Object.values(c.objectives).some((o) => parseDelivery(o.text)) || Boolean(c.cargo?.scu)
   || Object.keys(c.places ?? {}).length > 0;
 // A contract's loads (one a drop-off) and their boxes. The SCU comes from its objectives
-// (announced in the log, or remembered from when it was tracked), else what the player typed.
+// (announced in the log, or remembered from when it was tracked), else what the player typed: for each
+// drop-off, or for the whole contract. `missing`: how many drop-offs have no amount while others do.
 function cargoOf(id, c) {
   const titled = boxLimitFromTitle(c.title);
   const chosen = LIMITS.includes(c.cargo?.limit) ? c.cargo.limit : null;
   const listed = wikiContract(c)?.max_box ?? null;
   const limit = chosen ?? (LIMITS.includes(listed) ? listed : null) ?? titled?.limit ?? null;
-  const known = Object.values(c.objectives).some((o) => parseDelivery(o.text));
-  let loads = Object.values(c.objectives).filter((o) => o.state === 'active').map((o) => parseDelivery(o.text)).filter((d) => d?.left > 0);
+  const stops = stopsOf(c);
+  const typedDrops = stops.drops.filter((s) => s.load?.typed);
+  const known = typedDrops.length > 0 || Object.values(c.objectives).some((o) => parseDelivery(o.text));
+  let loads = [...Object.values(c.objectives).filter((o) => o.state === 'active').map((o) => parseDelivery(o.text)),
+    ...typedDrops.filter((s) => s.state === 'active').map((s) => s.load)].filter((d) => d?.left > 0);
   let source = 'game';
   const typed = Number(c.cargo?.scu);
   if (!known && Number.isFinite(typed) && typed > 0) {
@@ -1959,7 +2023,7 @@ function cargoOf(id, c) {
     source = 'you';
   }
   return {
-    limit, source, loads, known,
+    limit, source, loads, known, missing: known ? silentDrops(stops).length : 0,
     why: chosen ? 'Chosen by you' : LIMITS.includes(listed) ? 'From the Star Citizen Wiki' : titled ? `from the title: ${titled.why}` : 'not in the title: choose it from the mobiGlas',
     boxes: limit ? loads.map((l) => splitBoxes(l.left, limit)) : [],
   };
@@ -2004,8 +2068,8 @@ function shipHolds(ship) {
   const holds = goodHolds(cached?.data); // An old answer serves until there is a new one.
   return holds.length ? holds.reduce((sum, h) => sum + h.x * h.y * h.z, 0) : null;
 }
-/** Whether the last answer about a ship is recent. One from before the deck asked for the docking size
- *  or for the places of the grids and ramps counts as old. */
+/** Whether the last answer about a ship is recent. One from before the deck asked for the docking size, for
+ *  the places of the grids and ramps, or for the ship a version is of, counts as old. */
 function shipIsFresh(ship) {
   const cached = shipCargo[ship.cls];
   return Boolean(cached && (cached.error || cached.format === SHIP_CARGO_FORMAT) && Date.now() - cached.at < (cached.error ? LOOKUP_RETRY_MS : SHIP_CARGO_KEEP_MS));
@@ -2017,7 +2081,26 @@ function refreshShip(ship) {
  *  sizes of hangars and pads: whether the two sites count alike is not confirmed. */
 const shipSize = (ship) => (settings.fleetyards && ship && shipCargo[ship.cls]?.data?.dock) || null;
 const titleOf = (c) => c.title || 'Contract';
-const stopsOf = (c) => contractStops(c, learnedPlaces, wikiOn() ? wiki.places : [], gatewayNames(Object.values(contracts)));
+/** A contract's stops. The game often tells the amount for only one of several drop-offs: for the others,
+ *  what the player typed (c.cargo.typed: SCU by the drop-off's id) counts until the game tells. */
+function stopsOf(c) {
+  const stops = contractStops(c, learnedPlaces, wikiOn() ? wiki.places : [], gatewayNames(Object.values(contracts)));
+  tagDrops(c, stops.drops);
+  if (canTypeDrops(stops)) {
+    for (const stop of stops.drops) {
+      const scu = c.cargo?.typed?.[stop.key];
+      if (stop.load || !(scu > 0)) continue;
+      const done = stop.state === 'complete' ? scu : 0;
+      stop.load = { done, total: scu, left: scu - done, commodity: null, to: stop.place?.name ?? null, typed: true };
+    }
+  }
+  return stops;
+}
+/** Not if the telemetry told of a drop-off that the deck cannot match with one the log marked: then one
+ *  of those without an amount is that one, and it would count twice. */
+const canTypeDrops = (stops) => !stops.drops.some((s) => s.key.startsWith(TOLD));
+/** The drop-offs still to do without an amount. */
+const silentDrops = (stops) => stops.drops.filter((s) => !s.load && s.state === 'active');
 /** A stop's place in words, with how sure the deck is of it. */
 const placeWords = (place) => `${place.near ? 'At or near ' : place.likely ? 'Likely ' : ''}${place.name}`;
 
@@ -2032,7 +2115,8 @@ function routeLoads(capacity) {
     const parts = partsOf(c);
     const marked = Array.isArray(c.cargo.aboard) ? c.cargo.aboard : [];
     const wanted = stops.pickups.filter((s) => s.state !== 'withdrawn');
-    const pickups = wanted.filter((s) => s.state === 'active' && !marked.includes(s.key));
+    // Called up is as good as loaded: the game often leaves such a pickup open for good. Unless the player says otherwise.
+    const pickups = wanted.filter((s) => s.state === 'active' && !marked.includes(s.key) && !takenUp(c, s.key));
     const drops = stops.drops.filter((s) => s.state === 'active');
     const out = (why) => left.push({ id, c, why });
     if (drops.length === 0) {
@@ -2041,7 +2125,11 @@ function routeLoads(capacity) {
     }
     if (wanted.length === 0) { out('its pickup is not known yet'); continue; }
     const typed = info.source === 'you' ? info.loads[0].left : null;
-    if (typed === null && !drops.every((s) => s.load)) { out('its amount is not known yet'); continue; }
+    if (typed === null && !drops.every((s) => s.load)) {
+      const silent = silentDrops(stops);
+      out(info.known ? `the amount for ${placesText(silent, 'drop-offs', 'a drop-off')} is not known yet: enter it in the Contracts view` : 'its amount is not known yet');
+      continue;
+    }
     const all = [...pickups, ...drops];
     if (!all.every((s) => s.place)) { out('one of its places is not known yet'); continue; }
     // Two gateways have the same name: the contract's other stops tell which one, if they are all in one system.
@@ -2056,7 +2144,9 @@ function routeLoads(capacity) {
     const total = typed ?? amounts.reduce((sum, n) => sum + n, 0);
     if (capacity !== null && total > capacity) { out(`its ${total} SCU is more than the ship holds (${capacity} SCU)`); continue; }
     const done = stops.drops.some((s) => s.state === 'complete' || s.load?.done > 0) || Object.keys(c.parts ?? {}).length > 0;
+    const taken = pickupAmounts(c, { stops, wanted, pickups, total, done });
     ready.push({
+      ...taken,
       id, c, info, pickups, drops, at, amounts, total, marked,
       begun: pickups.length < wanted.length || pickups.some((s) => c.called?.[s.key]),
       of: wanted.length,
@@ -2065,15 +2155,135 @@ function routeLoads(capacity) {
       split: wanted.length > 1,
       partly: done && pickups.length > 0,
       stale: parts.stale.size > 0 || parts.unknown || (typed !== null && done),
-      good: [...new Set(drops.map((s) => s.load?.commodity).filter(Boolean))].join(', ') || 'cargo',
+      // The goods of an amount the player typed are not known.
+      good: (!drops.some((s) => s.load?.typed) && goodsOf({ drops }).join(', ')) || 'cargo',
     });
   }
   return { ready, left };
 }
 
+/**
+ * How much each pickup of a contract gives, where the player has said (c.cargo.got: SCU by the pickup's id).
+ * The game never says. Only for contracts with one drop-off: else it would not be known where it goes.
+ * { asks: whether to ask, wrong: whether the amounts do not add up, got: { key: scu }, rest: SCU at pickups
+ * without an amount, open: how many those are, gives: for the route, restOn: whether some of the rest is on board, onBoard }.
+ */
+function pickupAmounts(c, { stops, wanted, pickups, total, done }) {
+  const begun = pickups.length < wanted.length || pickups.some((s) => c.called?.[s.key]);
+  const asks = wanted.length > 1 && !done && stops.drops.filter((s) => s.state !== 'withdrawn').length === 1;
+  const plain = { asks, wrong: false, got: {}, rest: total, open: wanted.length, gives: pickups.map(() => null), restOn: begun, onBoard: begun ? total : 0 };
+  if (!asks) return plain;
+  const got = Object.fromEntries(wanted.map((s) => [s.key, Math.round(Number(c.cargo?.got?.[s.key]))]).filter(([, n]) => n > 0));
+  const sum = Object.values(got).reduce((a, b) => a + b, 0);
+  const open = wanted.filter((s) => !got[s.key]);
+  if (sum === 0) return plain;
+  if (sum > total || (open.length === 0 && sum !== total)) return { ...plain, wrong: true };
+  const on = (s) => !pickups.includes(s) || Boolean(c.called?.[s.key]);
+  const restOn = open.some(on);
+  return {
+    asks, wrong: false, got, rest: total - sum, open: open.length, restOn,
+    gives: pickups.map((s) => (on(s) ? 0 : got[s.key] ?? null)),
+    onBoard: wanted.filter(on).reduce((a, s) => a + (got[s.key] ?? 0), 0) + (restOn ? total - sum : 0),
+  };
+}
+
+/** Whether a pickup's cargo was called up at the elevator, and the player has not said since that some is still there. */
+const takenUp = (c, key) => Boolean(c.called?.[key]) && !(c.cargo?.still?.[key] >= c.called[key]);
+
+// ---- Planning in the background (planner.js). A plan can take seconds, and the deck must not stand still for it.
+// worked() gives the result if it is there. If not, it asks for it and throws a StillPlanning. Whoever asked says with
+// whenPlanned() what to do again once the result is there: by then every result up to that point is kept.
+const PLANS_KEPT = 200; // More than any one search needs, or that would never end.
+const PLANNER_IDLE_MS = 60000;
+const plans = new Map(); // Results by what they were made from, the last used at the end.
+const planJobs = new Map(); // Asked for and not there yet: { key, what, input, again: Set of functions }.
+let planner = null; // The worker, or null while there is nothing to do.
+let planning = null; // The job it works on.
+let noPlanner = typeof Worker === 'undefined'; // Then the page works things out itself.
+let plannerIdle;
+class StillPlanning {
+  constructor(job) { this.job = job; }
+}
+function keepResult(key, made) {
+  plans.delete(key);
+  plans.set(key, made);
+  if (plans.size > PLANS_KEPT) plans.delete(plans.keys().next().value);
+}
+/** `quick`: takes no time, so it is done here at once. */
+function worked(what, input, quick = false) {
+  const key = `${what} ${JSON.stringify(input)}`;
+  if (!plans.has(key)) {
+    if (!quick && !noPlanner) {
+      if (!planJobs.has(key)) planJobs.set(key, { key, what, input, again: new Set() });
+      throw new StillPlanning(planJobs.get(key));
+    }
+    keepResult(key, { result: planWork(what, input) });
+  }
+  const made = plans.get(key);
+  keepResult(key, made);
+  if (made.failed) throw new Error(`Planning failed: ${made.failed}`);
+  return made.result;
+}
+/** After a StillPlanning: does `again` when that result is there. Any other error goes on. */
+function whenPlanned(error, again) {
+  if (!(error instanceof StillPlanning)) throw error;
+  error.job.again.add(again);
+}
+/** Nothing to do again for `again` any more: things have changed since it asked. */
+const forgetPlanning = (again) => { for (const job of planJobs.values()) job.again.delete(again); };
+function stopPlanner() {
+  clearTimeout(plannerIdle);
+  planner?.terminate();
+  planner = planning = null;
+}
+/** Drops what nobody waits for any more, and starts the next job. What is to be drawn goes before the search for other routes. */
+function nextPlanning() {
+  for (const job of planJobs.values()) {
+    if (job.again.size) continue;
+    planJobs.delete(job.key);
+    if (planning === job) stopPlanner();
+  }
+  const first = [...planJobs.values()].find((job) => job.again.has(drawRoute));
+  if (planning && first && !planning.again.has(drawRoute)) stopPlanner(); // It starts anew later.
+  const job = first ?? planJobs.values().next().value;
+  if (planning || !job) return;
+  clearTimeout(plannerIdle);
+  try {
+    planner ??= startPlanner();
+    planner.postMessage({ id: job.key, what: job.what, input: job.input });
+    planning = job;
+  } catch (error) {
+    withoutPlanner(error);
+  }
+}
+function startPlanner() {
+  const worker = new Worker('planner.js');
+  worker.addEventListener('message', ({ data: { id, ...made } }) => {
+    if (planner !== worker || planning?.key !== id) return;
+    const { again } = planning;
+    planning = null;
+    planJobs.delete(id);
+    keepResult(id, made);
+    plannerIdle = setTimeout(stopPlanner, PLANNER_IDLE_MS);
+    for (const next of again) next();
+    nextPlanning();
+  });
+  worker.addEventListener('error', (event) => { if (planner === worker) withoutPlanner(event); });
+  return worker;
+}
+/** The worker does not start. Slower for the deck, but there is a plan. */
+function withoutPlanner(error) {
+  noteError(error, `No background planning: ${error?.message ?? 'the worker did not start'}`);
+  noPlanner = true;
+  stopPlanner();
+  const again = new Set([...planJobs.values()].flatMap((job) => [...job.again]));
+  planJobs.clear();
+  for (const next of again) setTimeout(next);
+}
+
 /** The route for the ticked contracts, or null without the wiki's list. Worked out again only when
  *  something it depends on has changed. */
-let lastRoute = { key: '', plan: null };
+const planFor = (input) => worked('route', input, Boolean(input.order)); // A given order needs no search.
 function currentRoute() {
   if (!wikiOn() || wiki.places.length === 0) return null;
   const ship = chosenShip();
@@ -2090,6 +2300,8 @@ function currentRoute() {
   const loads = ready.map((r) => ({
     total: r.total,
     begun: r.begun,
+    onBoard: r.onBoard,
+    gives: r.gives,
     pickups: r.pickups.map((s) => index(r.at.get(s))),
     drops: r.drops.map((s, i) => ({ at: index(r.at.get(s)), amount: r.amounts[i] })),
   }));
@@ -2097,12 +2309,241 @@ function currentRoute() {
   route.legs = legs;
   if (legs.some((row) => row.some((leg) => !leg))) route.plan = { error: 'apart' };
   else {
-    const input = { loads, metres: legs.map((row) => row.map((leg) => leg.metres)), start: from, capacity };
-    const key = JSON.stringify(input);
-    if (key !== lastRoute.key) lastRoute = { key, plan: planRoute(input) };
-    route.plan = lastRoute.plan;
+    route.input = { loads, metres: legs.map((row) => row.map((leg) => leg.metres)), start: from, capacity };
+    route.plan = planFor(route.input);
+    // A round trip is as long either way round. The way with less on board leaves more room to stack.
+    while (route.plan.stops && capacity !== null) {
+      const less = planFor({ ...route.input, capacity: fullestOf(route.plan) - 1 });
+      if (!less.stops || less.metres > route.plan.metres + 1e6 || fullestOf(less) >= fullestOf(route.plan)) break;
+      route.plan = less;
+    }
+    route.short = route.plan;
+    keepPlan(route);
   }
   return route;
+}
+
+// The shortest route looks only at how much SCU is on board. Cargo that comes on late and leaves last can then
+// stand in the way of the rest, so the player can choose another order instead. The deck never does by itself.
+const ROUTE_CHOICE_KEY = 'route-choice';
+/**
+ * { ids: the contracts it was made for, kind: 'short', 'stack' or 'alone', order, alone, before }. It holds while these
+ * are delivered. `order`: the stops as first planned, see orderOf. The route keeps to it once cargo is on board, so
+ * that it does not change under the player's hands with every pickup and every place. `alone`: a contract's id.
+ * `before`: { kind, order, alone } of the order the player had until then.
+ */
+let routeChoice = readObject(ROUTE_CHOICE_KEY);
+let shownOrder = null; // The order as last drawn. Kept from the first pickup on.
+const goodOrder = (order) => order === undefined || (Array.isArray(order) && order.every((s) => [s?.load, s?.unload].every((list) => Array.isArray(list) && list.every(Array.isArray))));
+const choiceNow = (ready) => (goodOrder(routeChoice.order) && ['short', 'stack', 'alone'].includes(routeChoice.kind) && Array.isArray(routeChoice.ids) && ready.every((r) => routeChoice.ids.includes(r.id)) ? routeChoice : {});
+function setRouteChoice(choice) {
+  routeChoice = choice;
+  store(ROUTE_CHOICE_KEY, JSON.stringify(choice));
+}
+function chooseRoute(route, kind, plan, alone) {
+  const { ready } = route;
+  const { order, before, ...now } = choiceNow(ready);
+  const free = kind === 'short' && !ready.some((r) => r.begun); // Nothing loaded: the shortest from wherever the player is.
+  setRouteChoice({
+    ids: ready.map((r) => r.id), kind, alone, order: free ? undefined : orderOf(ready, plan),
+    before: route.plan === route.short ? before : { kind: now.kind ?? 'short', alone: now.alone, order: order ?? orderOf(ready, route.plan) },
+  });
+  drawRoute();
+}
+/** A plan's stops by the contracts' and their stops' own ids: [{ load: [[id, key]], unload: [[id, key]] }]. */
+const orderOf = (ready, plan) => plan.stops.map((s) => ({
+  unload: s.unload.map(([c, i]) => [ready[c].id, ready[c].drops[i].key]),
+  load: s.load.map(([c, i]) => [ready[c].id, ready[c].pickups[i].key]),
+}));
+/** The route in a kept order, as far as it is still to do, or null if that does not have all of it. */
+function planInOrder(route, order) {
+  const { ready, input } = route;
+  if (!Array.isArray(order) || !input) return null;
+  const tasks = order.flatMap((s) => [['drops', s.unload], ['pickups', s.load]].flatMap(([what, list]) => list.map(([id, key]) => {
+    const c = ready.findIndex((r) => r.id === id);
+    return [c, ready[c]?.[what].findIndex((x) => x.key === key) ?? -1, what === 'pickups'];
+  }))).filter(([c, i]) => c >= 0 && i >= 0);
+  const plan = planFor({ ...input, order: tasks });
+  return plan.stops ? plan : null;
+}
+const samePlan = (a, b) => JSON.stringify(a.stops?.map((s) => [s.at, s.load, s.unload])) === JSON.stringify(b.stops?.map((s) => [s.at, s.load, s.unload]));
+/** Keeps to the order the player chose or is flying, in place of the shortest. */
+function keepPlan(route) {
+  const plan = planInOrder(route, choiceNow(route.ready).order) ?? (route.ready.some((r) => r.begun) ? planInOrder(route, shownOrder) : null);
+  route.kept = Boolean(plan);
+  if (plan && !samePlan(plan, route.short)) route.plan = plan;
+}
+/** Notes the order drawn, and keeps it from the first pickup on. */
+function keepShownOrder(route) {
+  if (!route?.plan?.stops) return;
+  const { ready, plan, kept } = route;
+  shownOrder = orderOf(ready, plan);
+  const choice = choiceNow(ready);
+  if (contractsSaved && ready.some((r) => r.begun) && !(kept && choice.order)) setRouteChoice({ ...choice, ids: ready.map((r) => r.id), kind: choice.kind ?? 'short', order: shownOrder });
+}
+/** The SCU that has to be moved out of the way on a route, Infinity without a load plan, or 0 if that is not known. */
+function inWayOn(route, plan) {
+  const stowage = stowageFor({ ...route, plan });
+  return stowage?.why === 'full' ? Infinity : stowage?.plan?.moved ?? 0;
+}
+const fullestOf = (plan) => Math.max(plan.held, ...plan.stops.map((s) => s.held));
+/** The shortest plan with rules as for planRoute, but with the contracts' and stops' own ids. */
+function planWith(route, { capacity, after = [] }) {
+  const { ready, input } = route;
+  const own = after.flatMap(([id, pickup, other, drop]) => {
+    const c = ready.findIndex((r) => r.id === id);
+    const o = ready.findIndex((r) => r.id === other);
+    const i = ready[c]?.pickups.findIndex((s) => s.key === pickup) ?? -1;
+    const j = ready[o]?.drops.findIndex((s) => s.key === drop) ?? -1;
+    return i < 0 || j < 0 ? [] : [[c, i, o, j]];
+  });
+  return planFor({ ...input, ...(capacity ? { capacity: Math.min(capacity, input.capacity ?? Infinity) } : {}), ...(own.length ? { after: own } : {}) });
+}
+/** The rules that keep cargo from standing in the way at the first stop where some does on this route. */
+function rulesFor({ plan, units }) {
+  const { blocks } = plan.steps.find((s) => s.blocks.length);
+  return blocks.flatMap(({ unit, of }) => {
+    const { contract: r, pickups } = units[unit];
+    return of.map((id) => units[id]).filter((u) => u.contract !== r)
+      .flatMap((u) => pickups.flatMap((i) => u.drops.map((j) => [r.id, r.pickups[i].key, u.contract.id, u.contract.drops[j].key])));
+  });
+}
+/**
+ * Looks for the shortest route with less to move than `least`: by loading what stands in the way only after
+ * the cargo behind it is delivered, and by having less and less on board at once.
+ */
+function findStackable(route, least) {
+  let best = null;
+  const better = (plan, moved) => moved < (best?.moved ?? least) || (best && moved === best.moved && plan.metres < best.plan.metres);
+  const after = [];
+  for (let plan = route.short, tries = 0; tries < 8; tries += 1) {
+    const stowage = stowageFor({ ...route, plan });
+    const rules = stowage?.plan?.moved ? rulesFor(stowage) : [];
+    if (!rules.length) break;
+    after.push(...rules);
+    plan = planWith(route, { after });
+    if (!plan.stops) break;
+    const moved = inWayOn(route, plan);
+    if (better(plan, moved)) best = { plan, moved };
+    if (moved === 0) break;
+  }
+  let most = fullestOf(route.short);
+  for (let tries = 0; tries < 5 && most > 1; tries += 1) {
+    const plan = planWith(route, { capacity: most - 1 });
+    if (!plan.stops || (best?.moved === 0 && plan.metres >= best.plan.metres)) break;
+    const moved = inWayOn(route, plan);
+    if (better(plan, moved)) best = { plan, moved };
+    most = Math.min(most - 1, fullestOf(plan));
+  }
+  return best;
+}
+/** Looks for the shortest route that keeps one of the contracts apart from all others. */
+function findAlone(route) {
+  const found = [];
+  for (const [i, r] of route.ready.entries()) {
+    const plan = route.ready.length > 1 ? planFor({ ...route.input, alone: i }) : {};
+    if (plan.stops) found.push({ plan, id: r.id });
+  }
+  let best = null;
+  for (const one of found.sort((a, b) => a.plan.metres - b.plan.metres).slice(0, 4)) {
+    const moved = inWayOn(route, one.plan);
+    if (!best || moved < best.moved) best = { ...one, moved };
+    if (best.moved === 0) break;
+  }
+  return best;
+}
+let others = { key: '' }; // The other routes, { key, stack, alone, done, look }, looked for in the background.
+function otherRoutes(route, least) {
+  const key = JSON.stringify([route.input, route.ship.cls, loadEnd(route.ship), least, route.ready.map((r) => [r.id, r.info.limit, r.got, r.begun ? r.c.cargo.stow?.boxes : null])]);
+  if (others.key === key) return others;
+  stopLooking();
+  const mine = { key, stack: null, alone: null, done: false };
+  others = mine;
+  mine.look = () => {
+    if (others !== mine) return;
+    try {
+      mine.stack = findStackable(route, least);
+      mine.alone = findAlone(route);
+    } catch (error) {
+      whenPlanned(error, mine.look);
+      nextPlanning();
+      return;
+    }
+    mine.done = true;
+    drawRoute();
+  };
+  setTimeout(mine.look, 30);
+  return mine;
+}
+function stopLooking() {
+  forgetPlanning(others.look);
+  others = { key: '' };
+}
+const moveWords = (stowage) => (stowage?.why === 'full' ? 'no load plan for all stops' : !stowage?.plan ? '' : stowage.plan.moved ? `${plural(stowage.plan.moves, 'box', 'boxes')} to move (${stowage.plan.moved} SCU)` : 'nothing to move') + (stowage?.plan?.mixed ? ', boxes that look alike get mixed' : '');
+/** The routes to choose from, if cargo is in the way on the player's or the shortest, or there is a shorter one:
+ *  { words, offers: [{ what, name, way, title, alone, note, choose }], notes }, or null. Worked out before anything is drawn. */
+function routeChoices(route) {
+  if (!route?.short?.stops || !route.ship) return null;
+  const { ready, plan, short } = route;
+  const choice = choiceNow(ready);
+  const lone = ready.find((r) => r.id === choice.alone);
+  const kind = plan === short ? 'short' : choice.kind === 'alone' && lone ? 'alone' : choice.kind === 'stack' ? 'stack' : 'kept';
+  const least = inWayOn(route, short);
+  const mine = plan === short ? least : inWayOn(route, plan);
+  const shorter = plan !== short && short.metres < plan.metres - 1e9;
+  if (mine === 0 && !shorter && kind !== 'alone') return null;
+  const found = least === 0 ? { done: true } : otherRoutes(route, least);
+  const full = plan.over && plan.stops.find((s) => s.held > route.capacity);
+  const words = full ? `In this order, up to ${full.held} SCU would be on board after ${stopPlace(route, full).name}, and the ${route.ship.name} holds ${route.capacity}. Choose what to do:`
+    : mine === Infinity ? `The deck finds no way to load all stops of ${plan === short ? 'the shortest route' : 'this order'}. Choose what to do:`
+      : mine ? `${plan === short ? 'On the shortest route' : 'In this order'}, some cargo comes on board in front of cargo that leaves earlier. Choose what to do:`
+        : kind === 'alone' ? 'You chose to keep one contract apart:'
+          : least === Infinity ? 'There is a shorter route, but the deck finds no way to load all its stops:' : least ? 'There is a shorter route, but some cargo would be in the way on it:' : 'From here there is a shorter order than yours:';
+  const offers = [];
+  const offer = (what, name, way, title, alone) => {
+    if (offers.some((o) => samePlan(o.way, way))) return;
+    const note = `${gigametres(way.metres)} · ${way.over ? 'more than the ship holds' : moveWords(stowageFor({ ...route, plan: way })) || 'not known what is in the way'}`;
+    offers.push({ what, name, way, title, alone, note, choose: () => chooseRoute(route, { short: 'short', alone: 'alone', before: choice.before?.kind }[what] ?? 'stack', way, alone) });
+  };
+  const aloneWords = (r) => [`${nameOf(r)} on its own`, `${nameOf(r)} is never on board together with another contract's cargo.`];
+  offer('short', least && least !== Infinity ? 'Shortest, and move cargo' : 'Shortest', short, least ? 'The Load master lists the boxes to move at each stop.' : 'The shortest by distance, from where you are.');
+  if (kind === 'stack') offer('stack', 'Another order of stops', plan, 'The order you chose. It stays as it is.');
+  if (kind === 'kept') offer('kept', 'The order you are flying', plan, 'It stays as it is until you choose another, also when you load or unload something early.');
+  if (kind === 'alone') offer('alone', aloneWords(lone)[0], plan, aloneWords(lone)[1], lone.id);
+  const other = found.stack;
+  // The one chosen earlier may not be the best any more, such as with amounts entered since.
+  if (other && (plan === short || other.moved < mine || (other.moved === mine && other.plan.metres < plan.metres - 1e9))) offer(kind === 'stack' ? 'better' : 'stack', kind === 'stack' ? 'A better order of stops' : 'Another order of stops', other.plan, 'The shortest order the deck found with less to move.');
+  const r = kind === 'alone' ? null : ready.find((x) => x.id === found.alone?.id);
+  if (r) offer('alone', aloneWords(r)[0], found.alone.plan, aloneWords(r)[1], r.id);
+  const before = planInOrder(route, choice.before?.order);
+  if (before) offer('before', 'The order you had', before, 'The one you had before you chose another.', choice.before.alone);
+  const notes = !found.done ? ['Looking for other orders…'] : offers.length === 1 ? ['The deck found no other order with less to move.'] : [];
+  const unsure = ready.filter((x) => x.split && x.open > 1);
+  if (unsure.length && (mine || least)) notes.push(`This is the worst case for ${unsure.map(nameOf).join(' and ')}: the game does not say how much is at each pickup, so the deck keeps room for all of it from the first.${unsure.some((x) => x.asks) ? ' Enter how much came up as you load it, here or in the Route view, and the plan uses that.' : ''}`);
+  return { words, offers, notes };
+}
+function drawRouteChoices(pane, route) {
+  if (route.waiting) element('p', pane, route.failed ? 'The deck could not work out what would be in the way on this route.' : 'Working out what would be in the way on this route…').className = 'quiet';
+  if (!route.choices) return;
+  const { words, offers, notes } = route.choices;
+  const box = element('div', pane);
+  box.className = 'choices';
+  const title = element('p', box, words);
+  title.id = `choices-${pane.id}`;
+  const group = element('div', box);
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-labelledby', title.id);
+  for (const offer of offers) {
+    const button = element('button', group);
+    button.type = 'button';
+    button.dataset.focus = `choice ${offer.what}`;
+    button.title = offer.title;
+    button.setAttribute('aria-pressed', String(route.plan === offer.way));
+    element('b', button, offer.name);
+    element('span', button, offer.note);
+    button.addEventListener('click', () => { if (route.plan !== offer.way) offer.choose(); });
+  }
+  for (const note of notes) element('p', box, note).className = 'quiet';
 }
 
 /** Where a contract's cargo still has to go: " → Gaslight". */
@@ -2114,11 +2555,11 @@ const boundFor = (r) => ` → ${[...new Set(r.drops.map((s) => s.place?.name ?? 
 function stopsDone(ready) {
   const all = ready.flatMap((r) => [
     ...r.loaded.map((s) => ({
-      what: 'Loaded', s, contract: r, key: r.marked.includes(s.key) ? s.key : null,
-      text: `${r.split ? 'part of ' : ''}${r.stale ? 'up to ' : ''}${r.total} SCU ${r.good}${boundFor(r)}`,
+      what: 'Loaded', s, contract: r, key: r.marked.includes(s.key) ? s.key : null, open: s.state !== 'complete' && !r.marked.includes(s.key) ? s.key : null,
+      text: `${r.got[s.key] ? `${r.got[s.key]} of ` : r.split ? 'part of ' : ''}${r.stale ? 'up to ' : ''}${r.total} SCU ${r.good}${boundFor(r)}`,
     })),
-    ...r.delivered.map((s) => ({ what: 'Unloaded', s, contract: r, key: null, text: s.load ? `${s.load.total} SCU ${s.load.commodity}` : r.good })),
-  ]).map((d) => ({ ...d, at: d.contract.c.objectives[d.s.key]?.at ?? d.contract.c.objectives[d.s.textKey]?.at ?? Infinity }));
+    ...r.delivered.map((s) => ({ what: 'Unloaded', s, contract: r, tag: s.tag, key: null, text: s.load ? `${s.load.total} SCU ${s.load.commodity ?? 'cargo'}` : r.good })),
+  ]).map((d) => ({ ...d, at: (d.open ? d.contract.c.called[d.open] : undefined) ?? d.contract.c.objectives[d.s.key]?.at ?? d.contract.c.objectives[d.s.textKey]?.at ?? Infinity }));
   const done = [];
   for (const d of all.sort((a, b) => (a.at === b.at ? 0 : a.at - b.at))) {
     const last = done.at(-1);
@@ -2130,11 +2571,14 @@ function stopsDone(ready) {
 
 const lettersOf = (some) => [...new Set(some.map((r) => r.c.letter ?? titleOf(r.c)))].sort().join(' and ');
 /** The contracts with cargo at a stop that the route does not load there: what it comes back for once
- *  there is room, and what is not in the route: [{ c, drops, later, note }]. */
-function alsoHere(route, stop) {
+ *  there is room, and what is not in the route: [{ c, drops, later, note }]. `stop` is null for a place
+ *  `here` that comes before the stops. */
+function alsoHere(route, stop, here = null) {
   const { ready, plan } = route;
-  const [c0, i0] = stop.unload[0] ?? stop.load[0];
-  const here = (stop.unload.length ? ready[c0].drops[i0] : ready[c0].pickups[i0]).place;
+  if (!here) {
+    const [c0, i0] = stop.unload[0] ?? stop.load[0];
+    here = (stop.unload.length ? ready[c0].drops[i0] : ready[c0].pickups[i0]).place;
+  }
   // `where` depends on how the deck knows the place, so the wiki's list settles it if they differ.
   const listed = (place) => listedPlace(place, wiki.places);
   const isHere = (s) => {
@@ -2143,7 +2587,7 @@ function alsoHere(route, stop) {
     const [a, b] = [listed(s.place), listed(here)];
     return Boolean(a && b) && placeKey(a) === placeKey(b);
   };
-  const n = plan.stops.indexOf(stop);
+  const n = stop ? plan.stops.indexOf(stop) : -1;
   const found = [];
   for (const [id, c] of listedContracts()) {
     if (c.ended || !isCargoContract(c)) continue;
@@ -2151,7 +2595,7 @@ function alsoHere(route, stop) {
     if (k < 0) {
       const stops = stopsOf(c);
       const marked = Array.isArray(c.cargo?.aboard) ? c.cargo.aboard : [];
-      if (stops.pickups.some((s) => s.state === 'active' && !marked.includes(s.key) && isHere(s))) {
+      if (stops.pickups.some((s) => s.state === 'active' && !marked.includes(s.key) && !takenUp(c, s.key) && isHere(s))) {
         found.push({ c, drops: stops.drops.filter((s) => s.state === 'active'), later: false, note: 'not in this route' });
       }
       continue;
@@ -2159,7 +2603,7 @@ function alsoHere(route, stop) {
     const later = plan.stops.findIndex((s, j) => j > n && s.load.some(([o, i]) => o === k && isHere(ready[k].pickups[i])));
     if (later < 0) continue;
     // What is delivered before the route comes back.
-    const gone = plan.stops.slice(n, later).flatMap((s) => s.aboard.map((a) => a.contract))
+    const gone = plan.stops.slice(Math.max(0, n), later).flatMap((s) => s.aboard.map((a) => a.contract))
       .filter((o) => !plan.stops[later].aboard.some((a) => a.contract === o)).map((o) => ready[o]);
     found.push({ ...ready[k], later: true, note: `to keep room: the route comes back${gone.length ? ` once ${lettersOf(gone)} ${new Set(gone).size > 1 ? 'are' : 'is'} delivered` : ' for it'}` });
   }
@@ -2174,7 +2618,7 @@ function stopActions(route, stop) {
     ...stop.unload.map(([c, i]) => {
       const r = ready[c];
       const amount = r.amounts[i];
-      return { what: 'Unload', contract: r, text: amount === null ? `${r.good}, amount here not known` : `${about(r)}${amount} SCU ${r.drops[i].load?.commodity ?? r.good}` };
+      return { what: 'Unload', contract: r, tag: r.drops[i].tag, text: amount === null ? `${r.good}, amount here not known` : `${about(r)}${amount} SCU ${r.drops[i].load?.commodity ?? r.good}` };
     }),
     ...stop.load.map(([c, i]) => {
       const r = ready[c];
@@ -2184,8 +2628,8 @@ function stopActions(route, stop) {
         what: 'Load', contract: r, key: r.pickups[i].key,
         called: called ? `called up at ${clock.format(called)}: mark it once it is on board` : '',
         overlap: same.length && !called ? `Same goods as ${lettersOf(same)} here: bring up one contract at a time` : '',
-        text: `${r.split ? 'part of ' : ''}${about(r)}${r.total} SCU ${r.good}${boundFor(r)}`,
-        note: r.partly ? 'partly delivered: the deck cannot tell if the rest is on board' : r.split ? `one of ${r.of} pickups, amount here not given` : '',
+        text: `${r.got[r.pickups[i].key] ? `${r.got[r.pickups[i].key]} of ` : r.split ? 'part of ' : ''}${about(r)}${r.total} SCU ${r.good}${boundFor(r)}`,
+        note: r.partly ? 'partly delivered: the deck cannot tell if the rest is on board' : r.got[r.pickups[i].key] ? `one of ${r.of} pickups, amount entered by you` : r.split ? `one of ${r.of} pickups, amount here not given` : '',
       };
     }),
     ...others.map((o) => ({ what: o.later ? 'Leave' : 'Also', contract: o, text: `${goodsOf(o).join(', ') || 'cargo'}${boundFor(o)}`, note: o.note, leave: true })),
@@ -2199,21 +2643,89 @@ const stopPlace = (route, stop) => {
 };
 const startName = (place) => `${place.name} (${place.system[0].toUpperCase()}${place.system.slice(1)})`;
 
+const WAIT_SHOWN_MS = 250; // Shorter waits are not worth a word.
+let waitingSince = null;
+let waitTimer;
 function drawRoute() {
-  const route = currentRoute();
-  const pane = $('route-view');
-  if ($('contracts-dialog').open && !$('pane-route').hidden) {
-    keepFocus(pane, () => buildRoute(pane, route), () => pane.querySelector('[data-focus]') ?? $('contracts-done'));
-    const panel = $('cargo-plan');
-    keepFocus(panel, () => buildPlan(route), () => $('contracts-done'));
+  forgetPlanning(drawRoute);
+  clearTimeout(waitTimer);
+  const seen = (pane) => $('contracts-dialog').open && !$(pane).hidden;
+  let route;
+  let stowage;
+  try {
+    route = currentRoute();
+    keepShownOrder(route);
+    stowage = currentStowage(route); // Also with the window closed: it notes where cargo goes as it is loaded.
+    if (seen('pane-route') || seen('pane-load')) { if (route) route.choices = routeChoices(route); } else stopLooking();
+  } catch (error) {
+    if (!(error instanceof StillPlanning)) { drawNoPlan(error, route, seen); return; }
+    whenPlanned(error, drawRoute);
+    nextPlanning();
+    waitingSince ??= performance.now();
+    const left = waitingSince + WAIT_SHOWN_MS - performance.now();
+    if (left > 0) waitTimer = setTimeout(drawRoute, left);
+    else drawWaiting(route, seen);
+    return;
   }
-  const stowage = currentStowage(route); // Also with the window closed: it notes where cargo goes as it is loaded.
-  if ($('contracts-dialog').open && !$('pane-load').hidden) {
+  nextPlanning();
+  waitingSince = null;
+  if (seen('pane-route')) drawRoutePane(route);
+  if (seen('pane-load')) {
     const load = $('load-view');
     keepFocus(load, () => buildLoad(load, route, stowage), () => load.querySelector('[data-focus]') ?? $('contracts-done'));
+    endWaiting(load);
   }
   drawNextStop(route);
   if (route && route.ready.length + route.left.length) refreshShip(route.ship);
+}
+function drawRoutePane(route) {
+  const pane = $('route-view');
+  keepFocus(pane, () => buildRoute(pane, route), () => pane.querySelector('[data-focus]') ?? $('contracts-done'));
+  const panel = $('cargo-plan');
+  keepFocus(panel, () => buildPlan(route), () => $('contracts-done'));
+  endWaiting(pane);
+}
+/** While a plan is worked out: what is there already, and a word that the rest takes a moment. */
+function drawWaiting(route, seen) {
+  if (route) {
+    drawNextStop(route);
+    if (seen('pane-route')) drawRoutePane(Object.assign(route, { waiting: true }));
+  }
+  for (const [pane, view, what] of [['pane-route', 'route-view', 'route'], ['pane-load', 'load-view', 'load plan']]) {
+    const node = $(view);
+    if (!seen(pane) || node.dataset.waiting === '' || (route && what === 'route')) continue;
+    const old = node.childElementCount > 0;
+    const line = element('p', node, `Working out the ${what}. This can take a few seconds.${old ? ' Below is the one from before.' : ''}`);
+    line.className = 'waiting';
+    line.setAttribute('role', 'status');
+    node.prepend(line);
+    node.dataset.waiting = '';
+  }
+}
+/** When planning failed, by a fault in the deck or in a ship's data: says so instead of waiting on. */
+function drawNoPlan(error, route, seen) {
+  noteError(error);
+  nextPlanning();
+  waitingSince = null;
+  if (route) {
+    drawNextStop(route);
+    if (seen('pane-route')) drawRoutePane(Object.assign(route, { waiting: true, failed: true }));
+  }
+  for (const [pane, view, what] of [['pane-route', 'route-view', 'route'], ['pane-load', 'load-view', 'load plan']]) {
+    if (!seen(pane) || (route && what === 'route')) continue;
+    const node = $(view);
+    keepFocus(node, () => {
+      node.replaceChildren();
+      drawShipChoice(node);
+      element('p', node, `The deck could not work out this ${what}. Another ship or other contracts may work. What went wrong is in the crash log.`).className = 'warning';
+    }, () => node.querySelector('[data-focus]') ?? $('contracts-done'));
+    endWaiting(node);
+  }
+  if (route) refreshShip(route.ship);
+}
+function endWaiting(node) {
+  delete node.dataset.waiting;
+  node.querySelector(':scope > .waiting')?.remove();
 }
 
 function drawNextStop(route) {
@@ -2231,10 +2743,32 @@ function drawNextStop(route) {
   if (node.title !== tip) node.title = tip;
 }
 
-/** A cargo in the route, with the contract it is for: its letter, title and company. */
-function drawCargo(line, { what, text, contract, note, called, overlap }) {
+/** A field for the SCU that one of several pickups gives, which the game does not say. */
+function drawGot(line, r, key, name) {
+  const label = element('label', line);
+  label.className = 'got';
+  label.title = 'How much this pickup gives: count it at the freight elevator. The game does not tell the deck.';
+  const scu = element('input', label);
+  scu.dataset.focus = `got ${r.id} ${key}`;
+  scu.setAttribute('aria-label', `SCU of ${nameOf(r)} at ${name}`);
+  Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', placeholder: '?', defaultValue: r.c.cargo.got?.[key] ? String(r.c.cargo.got[key]) : '' });
+  label.append(' SCU here');
+  scu.addEventListener('change', () => {
+    scu.defaultValue = scu.value; // Entered: the list may be drawn again.
+    const amount = Math.round(Number(scu.value));
+    const { stow } = r.c.cargo;
+    // Where this and the rest were planned was for other amounts, but some of those places will do. What other pickups gave stays where it is.
+    const mine = ([k]) => !k.includes('@') || k.endsWith(`@${key}`);
+    const all = Object.entries(stow?.boxes ?? {});
+    const was = all.filter(mine).flatMap(([, list]) => (Array.isArray(list) ? list : []));
+    const boxes = Object.fromEntries(all.filter((entry) => !mine(entry)));
+    setCargo(r.id, { got: { ...r.c.cargo.got, [key]: amount > 0 ? amount : undefined }, ...(stow ? { stow: { ...stow, boxes, was } } : {}) });
+  });
+}
+/** A cargo in the route, with the contract it is for: its letter or its drop-off's tag, title and company. */
+function drawCargo(line, { what, text, contract, tag, note, called, overlap }) {
   element('small', line, what);
-  drawLetter(line, contract.c);
+  drawLetter(line, contract.c, tag);
   const words = element('span', line, text);
   words.className = 'cargo';
   element('small', words, [titleOf(contract.c), wikiContract(contract.c)?.giver, note, called].filter(Boolean).join(' · '));
@@ -2297,8 +2831,8 @@ function buildRoute(pane, route) {
       node.append(` ${words}`);
       return node;
     };
-    const order = fact(gigametres(plan.metres), plan.exact ? 'shortest route' : 'shortest route found');
-    order.title = plan.exact ? 'The shortest by distance. Flying time can differ.' : 'There are too many orders to try them all, so a shorter one may exist.';
+    const order = fact(gigametres(plan.metres), plan !== route.short ? (['stack', 'alone'].includes(choiceNow(ready).kind) ? 'the route you chose' : 'the order you are flying') : plan.exact ? 'shortest route' : 'shortest route found');
+    order.title = plan !== route.short ? (route.short.stops ? `The shortest is ${gigametres(route.short.metres)}.` : 'The deck finds no order that keeps within what the ship holds.') : plan.exact ? 'The shortest by distance. Flying time can differ.' : 'There are too many orders to try them all, so a shorter one may exist.';
     fact(String(plan.stops.length), `${plan.stops.length === 1 ? 'stop' : 'stops'}${done.length ? ' left' : ''}`);
     const fullest = Math.max(plan.held, ...plan.stops.map((s) => s.held));
     if (over) fact(String(all), 'SCU left to deliver');
@@ -2326,6 +2860,8 @@ function buildRoute(pane, route) {
   }
   for (const { c, why } of left) say(`Not in this route: ${c.letter ? `${c.letter}, ` : ''}${titleOf(c)}, because ${why}.`, 'warning');
   if (!plan?.stops && done.length === 0) return;
+  for (const r of ready.filter((x) => x.wrong)) say(`The amounts you entered for the pickups of ${nameOf(r)} do not add up to its ${r.total} SCU, so they are not used.`, 'warning');
+  drawRouteChoices(pane, route);
   const list = element('ol', pane);
   for (const { place, did } of done) {
     const item = element('li', list);
@@ -2340,7 +2876,16 @@ function buildRoute(pane, route) {
     for (const d of did) {
       const line = element('div', item);
       line.className = 'do';
-      drawCargo(line, { ...d, note: d.key ? 'marked by you' : '' });
+      drawCargo(line, { ...d, note: d.key ? 'marked by you' : d.open ? 'called up: the game has not ticked it off, which it often does not' : '' });
+      if (d.what === 'Loaded' && d.contract.asks) drawGot(line, d.contract, d.s.key, place ? placeWords(place) : UNKNOWN_PLACE);
+      if (d.open) {
+        const back = element('button', line, 'Some is still there');
+        back.type = 'button';
+        back.title = 'Puts this pickup back on the route.';
+        back.dataset.focus = `still ${d.contract.id} ${d.open}`;
+        back.setAttribute('aria-label', `Some ${d.contract.good} of ${titleOf(d.contract.c)} is still at ${place ? placeWords(place) : UNKNOWN_PLACE}`);
+        back.addEventListener('click', () => setCargo(d.contract.id, { still: { ...d.contract.c.cargo.still, [d.open]: Date.now() } }));
+      }
       if (!d.key) continue;
       const undo = element('button', line, 'Not on board');
       undo.type = 'button';
@@ -2370,6 +2915,7 @@ function buildRoute(pane, route) {
       drawCargo(line, action);
       if (action.leave) line.classList.add('leave');
       if (action.what !== 'Load') continue;
+      if (action.contract.asks) drawGot(line, action.contract, action.key, place.name);
       const mark = element('button', line, 'Mark on board');
       mark.type = 'button';
       mark.title = 'Mark this cargo as already on board. The deck notices most pickups by itself.';
@@ -2393,47 +2939,61 @@ function buildRoute(pane, route) {
 // which order, where it goes, and what is in the way. The deck cannot see the hold. It takes cargo to be
 // where the plan had it when it came on board, unless the player says it is elsewhere.
 const LOAD_END_KEY = 'load-from';
-let loadEnds = readObject(LOAD_END_KEY); // class name -> 'front' or 'rear', as the player chose
-/** Ships whose doors FleetYards calls only "ramp", from their pages on the Star Citizen Wiki
- *  (starcitizen.tools, read December 2026). The Ironclads' top door is left out: most loading is by the ramp. */
-const WIKI_RAMPS = { drak_ironclad: 'front', drak_ironclad_assault: 'front', drak_corsair: 'rear', crus_spirit_c1: 'rear' };
-/** Which end a ship is loaded from, and who says so: { end, from }. `end` is null if no source tells, or if
- *  there are ramps at `both` ends: then the player chooses. */
-function rampOf(ship) {
-  if (['front', 'rear'].includes(loadEnds[ship.cls])) return { end: loadEnds[ship.cls], from: 'chosen by you' };
-  const ramps = shipCargo[ship.cls]?.data?.ramps ?? [];
-  if (ramps.length === 1) return { end: ramps[0], from: 'from FleetYards.net' };
-  if (ramps.length > 1) return { end: null, both: true };
-  const listed = WIKI_RAMPS[ship.cls.toLowerCase()];
-  return listed ? { end: listed, from: 'from the Star Citizen Wiki' } : { end: null };
-}
+let loadEnds = readObject(LOAD_END_KEY); // class name -> 'front', 'rear' or 'open', as the player chose
+/** Which end a ship is loaded from, and who says so: see shipEnd in ships.js. */
+const rampOf = (ship) => shipEnd(ship.cls, shipCargo[ship.cls]?.data, loadEnds[ship.cls], doorsOf(ship));
+/** What is known of the door of each grid, for the ships where those differ, or null: see gridDoors in ships.js. */
+const doorsOf = (ship) => gridDoors(ship.cls, shipCargo[ship.cls]?.data, goodHolds(shipCargo[ship.cls]?.data));
+let endsShown = ''; // The ship for which the player asked to choose one end after all.
 const loadEnd = (ship) => rampOf(ship).end;
-const stowagePlans = new Map(); // The last few, by what they were made from: planning again takes a while.
-let loadStop = { key: '', at: 0, loaded: false }; // The stop shown, and whether after its loading.
+/** The end to plan for. An open ship is filled from the front to the rear, without gaps. Boxes there can be
+ *  reached from more sides, but others can still hold them in: what the plan puts in their way may need moving. */
+const planEnd = (ship) => (loadEnd(ship) === 'open' ? 'rear' : loadEnd(ship));
+/** Whether a ship carries its boxes outside where the deck can plan nothing, such as the Hull series:
+ *  true, false, or null if its grids are not known. */
+function carriesOutside(ship) {
+  const cached = shipCargo[ship.cls];
+  const holds = cached?.format === SHIP_CARGO_FORMAT ? goodHolds(cached.data) : [];
+  return holds.length ? !loadRows(holds, 'rear') : null;
+}
+let loadStop = { key: '', at: 0, loaded: false }; // The stop shown, and whether its loading or its unloading.
 
 /**
  * The load plan for the route, or null if there is no route or ship to plan for:
  * { why } if there is no plan: 'end' (which end the ramp is at is not known), 'outside', 'limit', 'where'
  * (`unknown`: contracts on board, not known where), 'full'; else { rows, units, plan }. A unit is one
- * contract's cargo for one drop-off: { contract, boxes, scu, good, to }.
+ * contract's cargo for one drop-off: { contract, boxes, scu, good, to, tag }. If some of its boxes find no place, `boxes` and
+ * `scu` are without them, `loose` is those as { size: count } and `whole` the SCU with them. `later`: the units still to load, `none` and `away`: for each stop the units to
+ * load and to unload there of which no box has a place.
  */
 function currentStowage(route) {
+  const made = stowageFor(route, true);
+  made?.note?.();
+  return made;
+}
+/** The same, without noting anything: for any route. `partly`: a plan without the boxes that find no place, rather than none. */
+function stowageFor(route, partly = false) {
   if (!route?.plan?.stops || !route.ship || route.capacity === null) return null;
   const { ready, ship } = route;
   const holds = goodHolds(shipCargo[ship.cls].data);
-  const end = loadEnd(ship);
+  const end = planEnd(ship);
   if (!loadRows(holds, 'rear')) return { why: 'outside' };
   if (!end) return { why: 'end' };
-  // One behind the other across the full width, or with wide grids in two if only that fits or if it
-  // leaves less to move. What is on board already stays where it is, so then the choice is made.
-  const made = ready.map((r) => r.begun && r.c.cargo.stow).find((s) => s?.cls === ship.cls && s.pieces);
-  const plans = [false, true].filter((halves) => !made || Boolean(made.halves) === halves).map((halves) => stowageWith(route, end, loadRows(holds, end, halves), halves));
-  const best = plans.reduce((a, b) => ((b.plan?.moved ?? Infinity) < (a.plan?.moved ?? Infinity) ? b : a));
-  best.note?.();
-  return best;
+  if (end !== 'doors') return stowageWith(route, end, () => loadRows(holds, end), partly);
+  const { grids } = doorsOf(ship);
+  const plan = (all, part) => stowageWith(route, end, (cargo) => doorRows(holds, grids, wholeRooms(holds, grids, cargo, all)), part);
+  const made = plan(false, false);
+  // More rooms for 24 SCU boxes may give a plan after all, or leave less in the way or mixed up.
+  const long = Object.values(made.units ?? {}).some((u) => u.boxes[24]);
+  if (made.why === 'full') return plan(long, partly);
+  if (!long || !(made.plan?.moved || made.plan?.mixed)) return made;
+  const other = plan(true, false);
+  return other.plan && (other.plan.moved - made.plan.moved || other.plan.mixed - made.plan.mixed) < 0 ? other : made;
 }
-/** One way to plan it, with `note` to keep where the cargo goes, if that way is chosen. */
-function stowageWith(route, end, rows, halves) {
+/** The row a contract on board is in, as kept with it, or undefined. A ship's rows are others if each grid has its own door. */
+const keptRow = (kept, end) => (kept && (kept.end === 'doors' || kept.doors === true) === (end === 'doors') ? kept.row : undefined);
+/** The plan, with `note` to keep where the cargo goes. `rowsFor` gives the rows of grids for the cargo, see wholeRooms. */
+function stowageWith(route, end, rowsFor, partly) {
   const { ready, ship } = route;
   const noLimit = ready.filter((r) => !r.info.limit);
   if (noLimit.length) return { why: 'limit', contracts: noLimit };
@@ -2443,81 +3003,248 @@ function stowageWith(route, end, rows, halves) {
   const ownOf = ready.map((r, c) => {
     const dropStop = (i) => route.plan.stops.findIndex((s) => s.unload.some(([o, k]) => o === c && k === i));
     const parts = r.amounts.every((n) => n !== null)
-      ? r.drops.map((s, i) => ({ key: s.key, scu: r.amounts[i], good: s.load?.commodity ?? r.good, to: s.place.name, stop: dropStop(i) }))
-      : [{ key: 'all', scu: r.total, good: r.good, to: r.drops.map((s) => s.place.name).join(' + '), stop: Math.max(...r.drops.map((_, i) => dropStop(i))) }];
-    return parts.filter((p) => p.scu > 0).map((p) => ({ ...p, id: `${r.id} ${p.key}` }));
+      ? r.drops.map((s, i) => ({ key: s.key, scu: r.amounts[i], good: s.load?.commodity ?? (s.load?.typed ? 'cargo' : r.good), to: s.place.name, tag: s.tag, stop: dropStop(i), drops: [i] }))
+      : [{ key: 'all', scu: r.total, good: r.good, to: r.drops.map((s) => s.place.name).join(' + '), tag: r.c.letter, stop: Math.max(...r.drops.map((_, i) => dropStop(i))), drops: r.drops.map((_, i) => i) }];
+    // `at`: the stop where it comes on board, or null if it is on board. `sure`: whether that is all of it.
+    // `pickups`: where it may come on board, `drops`: where it goes, as the contract's own numbers.
+    const loadStop = (i) => route.plan.stops.findIndex((s) => s.load.some(([o, k]) => o === c && k === i));
+    const firstOf = (list) => Math.min(...list.map(loadStop));
+    const each = r.pickups.map((_, i) => i);
+    // `shares`: the stops that may each give a part of it.
+    let own = parts.map((p) => ({ ...p, at: r.begun ? null : firstOf(each), sure: !r.split, pickups: r.begun ? [] : each, shares: r.begun ? [] : each.map(loadStop) }));
+    if (Object.keys(r.got).length) {
+      const [whole] = parts; // One drop-off: see pickupAmounts.
+      const given = (key) => { const i = r.pickups.findIndex((s) => s.key === key); return i < 0 || r.gives[i] === 0 ? null : loadStop(i); };
+      own = Object.entries(r.got).map(([key, scu]) => ({ ...whole, key: `${whole.key}@${key}`, kin: whole.key, scu, at: given(key), sure: true, pickups: each.filter((i) => r.pickups[i].key === key && r.gives[i] !== 0) }));
+      const others = r.restOn ? [] : each.filter((i) => r.gives[i] === null);
+      if (r.rest) own.push({ ...whole, scu: r.rest, at: r.restOn ? null : firstOf(others), sure: r.open === 1, pickups: others, shares: others.map(loadStop) });
+    }
+    return own.filter((p) => p.scu > 0).map((p) => ({ ...p, id: `${r.id} ${p.key}`, kin: `${r.id} ${p.kin ?? p.key}` }));
   });
   const out = [];
   const unknown = [];
   const settle = [];
+  const fixed = {};
+  const stowOf = (r) => (r.c.cargo.stow?.cls === ship.cls && r.c.cargo.stow.end === end ? r.c.cargo.stow : null);
+  const started = new Set(ready.filter((r) => r.begun).map((r) => stowOf(r)?.plan).filter(Boolean)); // Plans that are being loaded.
+  // The rows follow what is on board, and what the plan being loaded has for the rest.
+  const placeOf = (r, u) => {
+    const kept = (r.begun || started.has(stowOf(r)?.plan)) ? stowOf(r)?.boxes?.[u.key] : null;
+    return { grids: Array.isArray(kept) ? kept.map((b) => String(b?.[0])) : null, sure: r.begun, row: r.begun && r.c.cargo.stow?.cls === ship.cls ? keptRow(r.c.cargo.stow, end) : undefined };
+  };
+  const leftOut = (r) => r.begun && r.c.cargo.stow?.cls === ship.cls && r.c.cargo.stow.out;
+  const rows = rowsFor(ownOf.flatMap((own, c) => (leftOut(ready[c]) ? [] : own).map((u) => ({ boxes: splitBoxes(u.scu, ready[c].info.limit), at: u.at, stop: u.stop, ...placeOf(ready[c], u) }))));
   const aboard = [];
+  const homeless = new Set();
   ready.forEach((r, c) => {
     const kept = r.c.cargo.stow?.cls === ship.cls ? r.c.cargo.stow : null;
     if (r.begun && kept?.out) { out.push(r); return; }
     for (const u of ownOf[c]) {
-      units[u.id] = { contract: r, boxes: splitBoxes(u.scu, r.info.limit), scu: u.scu, good: u.good, to: u.to };
+      units[u.id] = { contract: r, boxes: splitBoxes(u.scu, r.info.limit), scu: u.scu, good: u.good, to: u.to, tag: u.tag, stop: u.stop, sure: u.sure, drops: u.drops, pickups: u.pickups, kin: u.kin };
       stops[u.stop].unload.push(u.id);
     }
-    if (!r.begun) {
-      const first = route.plan.stops.findIndex((s) => s.load.some(([o]) => o === c));
-      stops[first].load.push(...ownOf[c].map((u) => u.id));
-      return;
+    const onto = ownOf[c].filter((u) => u.at === null);
+    const later = ownOf[c].filter((u) => u.at !== null);
+    for (const u of later) stops[u.at].load.push(u.id);
+    if (started.has(stowOf(r)?.plan)) {
+      const boxes = later.map((u) => keptBoxes(stowOf(r).boxes?.[u.key], u, rows, true));
+      if (boxes.every(Boolean)) later.forEach((u, i) => { fixed[u.id] = boxes[i]; });
     }
-    const row = rows.length === 1 ? 0 : kept?.row;
+    if (!onto.length) return;
+    const row = rows.length === 1 ? 0 : keptRow(kept, end);
     if (!rows[row]) { unknown.push(r); return; }
-    const pieces = kept?.end === end && Boolean(kept.halves) === halves ? ownOf[c].map((u) => goodPieces(kept.pieces?.[u.key], rows)) : [null];
-    if (pieces.every(Boolean)) aboard.push(...pieces.flatMap((list, i) => list.map((p) => ({ ...p, unit: ownOf[c][i].id }))));
-    else settle.push({ r, row, hold: kept?.hold ?? null, own: ownOf[c], order: kept?.order ?? 0 });
+    // Loaded sooner than planned: its place was meant for when other cargo is on board, or gone.
+    const early = onto.filter((u) => Array.isArray(kept?.later) && kept.later.includes(u.key));
+    for (const u of early) homeless.add(u.id);
+    const listOf = (u) => (kept?.end === end && !early.includes(u) ? kept.boxes?.[u.key] : null);
+    const boxes = onto.map((u) => keptBoxes(listOf(u), u, rows));
+    // If there was no room for all of it, those that found a place.
+    const some = onto.map((u, i) => (boxes[i] ? null : keptBoxes(listOf(u), u, rows, false, true)));
+    // What is known by its pickup came first. A load whose place is taken by now needs another.
+    const lists = onto.map((u, i) => ({ u, list: boxes[i] ?? some[i] })).filter(({ list }) => list).sort((a, b) => b.u.key.includes('@') - a.u.key.includes('@'));
+    for (const { u, list } of lists) if (collide([...aboard, ...list])) homeless.add(u.id); else aboard.push(...list);
+    const own = onto.filter((u, i) => !boxes[i] || homeless.has(u.id));
+    if (own.length) settle.push({ r, row, hold: kept?.hold ?? null, own, order: kept?.order ?? 0 });
   });
   if (unknown.length) return { why: 'where', rows, contracts: unknown };
   // Cargo that has just come on board, or that the player has just placed: next to what is there already.
-  let over = false;
+  const leaves = (id) => units[id].stop;
+  const kin = (a, b) => units[a].kin === units[b].kin;
+  const short = new Set(); // Contracts for which there is not enough room as it is: less of them may be on board.
   const settled = [];
-  for (const { r, row, hold, own, order } of settle.sort((a, b) => a.order - b.order)) {
-    const pieces = {};
-    for (const u of [...own].sort((a, b) => b.stop - a.stop)) {
-      const put = putInto(rows, aboard, u.id, units[u.id].boxes, row, hold);
-      aboard.push(...put.pieces);
-      pieces[u.key] = put.pieces.map(({ unit, ...p }) => p);
-      if (boxCount(put.left)) over = true;
+  // What stood on cargo that has been delivered since is lower now.
+  const soon = Object.entries(fixed).flatMap(([id, boxes]) => (stops[0]?.load.includes(id) ? boxes : []));
+  const down = comeDown(aboard, soon).boxes;
+  const lower = down.filter((b) => !aboard.includes(b));
+  if (lower.length) {
+    aboard.splice(0, aboard.length, ...down);
+    for (const r of new Set(lower.map((b) => units[b.unit].contract))) {
+      const own = Object.groupBy(aboard.filter((b) => units[b.unit].contract === r), (b) => b.unit.slice(r.id.length + 1));
+      const boxes = Object.fromEntries(Object.entries(own).map(([k, list]) => [k, list.map(shortBox)]));
+      settled.push([r, { ...stowOf(r), boxes: { ...stowOf(r).boxes, ...boxes } }]);
     }
-    if (over) break; // Not kept: the plan has no room for it as it is.
-    settled.push([r, { cls: ship.cls, end, halves, row, hold, order, pieces }]);
   }
+  /** Only some of a unit's boxes have a place: the others are `loose`. */
+  const onlyFor = (id, all) => {
+    const u = units[id];
+    const some = {};
+    for (const b of all) some[b.size] = (some[b.size] ?? 0) + 1;
+    const loose = Object.fromEntries(Object.entries(u.boxes).map(([size, n]) => [size, n - (some[size] ?? 0)]).filter(([, n]) => n > 0));
+    Object.assign(u, { whole: u.scu, boxes: some, scu: boxScu(some), loose });
+    short.add(u.contract);
+  };
+  /** Next to what is there, without a look at what is still to come. */
+  const settleNear = (list) => {
+    for (const { r, row, hold, own, order } of list.sort((a, b) => a.order - b.order)) {
+      const boxes = { ...(settled.findLast(([o]) => o === r)?.[1] ?? stowOf(r))?.boxes };
+      for (const u of [...own].sort((a, b) => b.stop - a.stop)) {
+        // What found a place before, when there was no room for all of it, stays there. So does what the player put elsewhere.
+        const had = aboard.filter((b) => b.unit === u.id);
+        const rest = { ...units[u.id].boxes };
+        for (const b of had) rest[b.size] = (rest[b.size] ?? 0) - 1;
+        const stays = inPlace(r, u) && (had.length > 0 || boxes[u.key]?.length === 0);
+        const put = stays ? { boxes: [], full: true } : [hold, null].flatMap((at) => ['', 'stop', 'all'].map((share) => putInto(rows, aboard, [{ unit: u.id, boxes: rest }], row, at, { share, leaves, kin }))).reduce((a, b) => (boxScuOf(b) > boxScuOf(a) ? b : a));
+        aboard.push(...put.boxes);
+        const all = [...had, ...put.boxes];
+        boxes[u.key] = all.map(shortBox);
+        if (put.full) onlyFor(u.id, all);
+      }
+      settled.push([r, { plan: stowOf(r)?.plan, cls: ship.cls, end, row, hold, order, boxes }]);
+    }
+  };
+  /** Whether the player has said that all of it is in its place. */
+  const inPlace = (r, u) => (u.key.includes('@') ? [u.key.slice(u.key.lastIndexOf('@') + 1)] : r.loaded.map((s) => s.key)).every((k) => r.c.cargo.stowed?.[k]);
+  // Cargo that the deck planned and that has just come up, in an amount only known now, goes where it leaves room for the
+  // rest of the route. So it is planned like the loads of a stop before the first one, if it can be in the places meant for it.
+  const isNew = (r, u) => Boolean(stowOf(r)?.plan) && (homeless.has(u.id) || !Array.isArray(stowOf(r).boxes?.[u.key]));
+  const only = (test) => settle.map((one) => ({ ...one, own: one.own.filter((u) => test(one.r, u)) })).filter(({ own }) => own.length);
+  const fresh = only(isNew);
+  settleNear(only((r, u) => !isNew(r, u)));
+  const freshIds = fresh.flatMap(({ own }) => own.map((u) => u.id));
+  const meant = [];
+  for (const { r, own } of fresh) {
+    for (const u of own) {
+      const planned = keptBoxes(stowOf(r).was, u, rows, false, true);
+      const there = planned && firstOf(planned, units[u.id].boxes, [...aboard, ...meant], rows);
+      if (!there) continue;
+      fixed[u.id] = there;
+      meant.push(...there);
+    }
+  }
+  const inputWith = (first) => ({ rows, units: Object.fromEntries(Object.entries(units).map(([id, u]) => [id, { boxes: u.boxes, scu: u.scu, look: lookOf(u), kin: u.kin }])),
+    stops: [...first, ...stops].map((s) => ({ ...s, load: s.load.filter((id) => units[id].scu > 0), unload: s.unload.filter((id) => units[id].scu > 0) })), aboard, fixed });
+  const planWith = (first) => {
+    const input = inputWith(first);
+    const plan = worked('stowage', input);
+    return plan ? { plan, loose: {} } : partly ? worked('partly', input) : null;
+  };
+  /** The input for the case that all pickups of a contract without an amount give as much. */
+  const evenly = ({ stops: all, units: every, fixed: places, ...input }) => {
+    const [evenStops, evenUnits] = [all.map((s) => ({ load: [...s.load], unload: [...s.unload] })), { ...every }];
+    for (const [c, own] of ownOf.entries()) for (const { id, scu, stop, shares } of own) {
+      if (!(shares?.length > 1) || !evenUnits[id]) continue;
+      delete evenUnits[id];
+      for (const s of evenStops) for (const list of [s.load, s.unload]) if (list.includes(id)) list.splice(list.indexOf(id), 1);
+      shares.forEach((at, k) => {
+        const part = Math.floor(scu / shares.length) + (k < scu % shares.length ? 1 : 0);
+        if (!part) return;
+        const name = `${id}#${k}`;
+        evenUnits[name] = { ...every[id], boxes: splitBoxes(part, ready[c].info.limit), scu: part };
+        evenStops[at + 1].load.push(name);
+        evenStops[stop + 1].unload.push(name);
+      });
+    }
+    return { ...input, stops: evenStops, units: evenUnits, fixed: Object.fromEntries(Object.entries(places).filter(([id]) => evenUnits[id])) };
+  };
+  let after = null; // What is on board with that cargo.
+  if (freshIds.length) {
+    const input = inputWith([{ load: freshIds, unload: [] }]);
+    // The most that may come up decides, but if that does not go well, what is likely does.
+    let best = worked('stowage', input);
+    if (best?.moved !== 0) best = worked('stowage', evenly(input)) ?? best ?? (partly ? worked('partly', evenly(input))?.plan : null);
+    after = best?.steps[0].after ?? null;
+    if (after && !freshIds.every((id) => after.reduce((sum, b) => sum + (b.unit === id ? b.size : 0), 0) === units[id].scu)) after = null;
+  }
+  if (after) {
+    aboard.splice(0, aboard.length, ...after);
+    for (const { r, own, order } of fresh) {
+      const boxes = { ...(settled.findLast(([o]) => o === r)?.[1] ?? stowOf(r))?.boxes };
+      for (const u of own) boxes[u.key] = after.filter((b) => b.unit === u.id).map(shortBox);
+      const [first] = after.filter((b) => own.some((u) => u.id === b.unit));
+      settled.push([r, { plan: stowOf(r).plan, cls: ship.cls, end, row: first?.row ?? stowOf(r).row, hold: first?.hold ?? stowOf(r).hold, order, boxes }]);
+    }
+  } else settleNear(fresh);
+  for (const id of freshIds) delete fixed[id];
+  const made = planWith([]);
+  const plan = made?.plan ?? null;
+  for (const [id, loose] of Object.entries(made?.loose ?? {})) onlyFor(id, Object.entries(units[id].boxes).flatMap(([size, n]) => new Array(n - (loose[size] ?? 0)).fill({ size: Number(size) })));
   const keep = () => {
     for (const [r, stow] of settled) r.c.cargo = { ...r.c.cargo, stow };
     if (settled.length && contractsSaved) store(CONTRACTS_KEY, JSON.stringify(contracts));
   };
-  if (over) return { why: 'full', rows, onBoard: ready.filter((r) => r.begun), out };
-  const input = { rows, units: Object.fromEntries(Object.entries(units).map(([id, u]) => [id, { boxes: u.boxes, scu: u.scu }])), stops, aboard };
-  const key = JSON.stringify(input);
-  if (!stowagePlans.has(key)) {
-    if (stowagePlans.size > 10) stowagePlans.clear();
-    stowagePlans.set(key, planStowage(input));
-  }
-  const plan = stowagePlans.get(key);
   const onBoard = ready.filter((r) => r.begun && !out.includes(r));
-  if (!plan) return { why: 'full', rows, onBoard, out };
+  if (!plan) return { why: 'full', rows, units, aboard, onBoard, out, short: [...short] };
   const note = () => {
     keep();
+    const noted = new Map();
+    const at = Date.now();
     // Noted for when it comes on board. Kept with the contract, which is saved when that happens.
-    plan.steps.flatMap((s) => s.load).reverse().forEach(({ unit, row, hold }, i, list) => {
-      const { c } = units[unit].contract;
-      c.cargo = { ...c.cargo, stow: { cls: ship.cls, end, halves, row, hold, order: list.length - i } };
+    // `later`: what is to be loaded only after another stop.
+    plan.steps.flatMap((s, stop) => s.load.map((l) => ({ ...l, stop, own: s.after.filter((b) => b.unit === l.unit) }))).reverse().forEach(({ unit, row, hold, stop, own }, i, list) => {
+      const r = units[unit].contract;
+      const had = noted.get(r) ?? (r.begun ? stowOf(r) : null);
+      noted.set(r, {
+        ...(r.begun && had ? had : { cls: ship.cls, end, row, hold, order: list.length - i }),
+        plan: fixed[unit] || (r.begun && had?.plan) ? stowOf(r).plan : at,
+        boxes: { ...had?.boxes, [unit.slice(r.id.length + 1)]: own.map(shortBox) },
+        later: [...noted.get(r)?.later ?? [], ...(stop > 0 ? [unit.slice(r.id.length + 1)] : [])],
+      });
     });
+    // Without a place for any of its boxes, too: once it is on board, the plan goes on without them.
+    for (const r of ready) if (!r.begun && !noted.has(r)) noted.set(r, { cls: ship.cls, end, row: 0, hold: null, order: 0, plan: at, boxes: {}, later: [] });
+    for (const [r, stow] of noted) r.c.cargo = { ...r.c.cargo, stow };
   };
-  return { rows, units, plan, onBoard, out, note };
+  return { rows, units, plan, aboard, onBoard, out, note, short: [...short], later: stops.flatMap((s) => s.load), none: stops.map((s) => s.load.filter((id) => units[id].scu === 0)), away: stops.map((s) => s.unload.filter((id) => units[id].scu === 0)) };
 }
-/** Pieces as kept with a contract, if they still make sense for these rows, else null. */
-function goodPieces(pieces, rows) {
-  if (!Array.isArray(pieces) || pieces.length === 0) return null;
-  const good = pieces.every((p) => {
-    const hold = rows[p?.row]?.holds.find((h) => h.index === p.hold);
-    return hold && hold.rank === p.rank && p.from >= 0 && p.length > 0 && p.from + p.length <= hold.y && p.boxes && typeof p.boxes === 'object';
+/** What a load's boxes look like. If its goods are not known, most likely like the rest of its contract. */
+const lookOf = ({ good, contract }) => {
+  const known = goodsOf(contract);
+  return good === 'cargo' && known.length === 1 ? known[0] : good;
+};
+/** A box as kept with its contract, and back: null if a list makes no sense for these rows or is not the whole load. */
+const boxScuOf = (put) => put.boxes.reduce((sum, b) => sum + b.size, 0);
+const shortBox = (b) => [b.hold, b.size, b.x, b.y, b.z, b.dx, b.dy, b.dz];
+function keptBoxes(list, { id, scu }, rows, exact = false, some = false) {
+  if (!Array.isArray(list)) return null;
+  const boxes = list.map((kept) => {
+    if (!Array.isArray(kept)) return null;
+    const [index, size, x, y, z, dx, dy, dz] = kept;
+    const row = rows.findIndex((r) => r.holds.some((h) => h.index === index));
+    const hold = rows[row]?.holds.find((h) => h.index === index);
+    const inside = (at, long, all) => Number.isInteger(at) && Number.isInteger(long) && at >= 0 && long > 0 && at + long <= all;
+    return hold && dx * dy * dz === size && inside(x, dx, hold.x) && inside(y, dy, hold.y) && inside(z, dz, hold.z) ? { unit: id, row, hold: index, size, x, y, z, dx, dy, dz } : null;
   });
-  return good ? pieces : null;
+  // More than is left to deliver is fine: part of it was delivered, and the deck cannot see which boxes.
+  if (!boxes.every(Boolean)) return null;
+  const sum = boxes.reduce((n, b) => n + b.size, 0);
+  return sum === scu || (!exact && sum > scu) || (some && sum > 0 && sum < scu) ? boxes : null;
+}
+/** The boxes of the load `id` that stand on boxes of the loads `under`, directly or on each other. */
+function onTopOf(id, under, boxes) {
+  const found = {};
+  const base = boxes.filter((b) => under.includes(b.unit));
+  for (const q of boxes.filter((b) => b.unit === id).sort((a, b) => a.z - b.z)) {
+    if (!base.some((p) => p.hold === q.hold && q.z === p.z + p.dz && meet(p.x, p.dx, q.x, q.dx) && meet(p.y, p.dy, q.y, q.dy))) continue;
+    base.push(q);
+    found[q.size] = (found[q.size] ?? 0) + 1;
+  }
+  return found;
 }
 const nameOf = (r) => r.c.letter ?? titleOf(r.c);
+/** One load's boxes in words: "the Checkmate boxes (A2)". */
+const boxesOf = (unit) => `the ${unit.to} boxes (${unit.tag ?? titleOf(unit.contract.c)})`;
+/** The same for several, each named once: a contract's pickups are units of their own. */
+const allBoxesOf = (list) => [...new Set(list.map(boxesOf))].join(' and ');
 const rowWords = (row) => ({ Hold: 'the hold', Left: 'left bay', Middle: 'middle bay', Right: 'right bay' }[row.name] ?? row.name.toLowerCase());
 
 /** Asks or shows which bay a contract on board is in. */
@@ -2528,16 +3255,76 @@ function drawWhere(parent, r, rows, cls) {
   const pick = element('select', label);
   pick.dataset.focus = `where ${r.id}`;
   const kept = r.c.cargo.stow?.cls === cls ? r.c.cargo.stow : null;
-  const now = kept?.out ? 'out' : rows[kept?.row] ? String(kept.row) : '';
+  const end = rows[0].out ? 'doors' : null;
+  const now = kept?.out ? 'out' : rows[keptRow(kept, end)] ? String(kept.row) : '';
   for (const [value, text] of [...(now ? [] : [['', 'choose…']]), ...rows.map((row, i) => [String(i), rowWords(row)]), ['out', 'several places: leave it out']]) {
     const option = element('option', pick, text);
     option.value = value;
     option.selected = value === now;
   }
   pick.addEventListener('change', () => {
-    if (pick.value) setCargo(r.id, { stow: pick.value === 'out' ? { cls, out: true } : { cls, row: Number(pick.value), order: Date.now() } });
+    if (pick.value) setCargo(r.id, { stow: pick.value === 'out' ? { cls, out: true } : { cls, row: Number(pick.value), order: Date.now(), ...(end ? { doors: true } : {}) } });
   });
 }
+
+/**
+ * The loading at the place where the player is, as one cargo step. The game counts a pickup as done when its cargo
+ * comes up, long before that is in its place: so the step stays until the player says that it is, leaves, or
+ * handles cargo elsewhere. { place, step, more, none, picked: [[contract, [pickup key]]], pending, stowed }, or null. `none`: units without a place for any box. `more`:
+ * contracts of which some was on board before. `pending`: whether the route's first stop, for what has not been called
+ * up yet, is part of it. `stowed`: the player has said that all is in its place.
+ */
+function loadingNow(route, { rows, units, plan, aboard, out = [], none: later = [] }) {
+  if (!aboard) return null;
+  const { ready } = route;
+  const listed = (place) => listedPlace(place, wiki.places);
+  const samePlace = (p, q) => {
+    const [a, b] = [listed(p), listed(q)];
+    return a && b ? placeKey(a) === placeKey(b) : plainName(p.name) === plainName(q.name) && (!p.where || !q.where || p.where === q.where);
+  };
+  const timeOf = (r, s) => (s.state !== 'complete' && r.c.called?.[s.key]) || (r.c.objectives[s.key]?.at ?? r.c.objectives[s.textKey]?.at ?? 0);
+  const events = ready.flatMap((r) => [
+    ...r.loaded.filter((s) => !r.marked.includes(s.key)).map((s) => ({ r, s, load: true, at: timeOf(r, s) })),
+    ...r.pickups.filter((s) => r.c.called?.[s.key]).map((s) => ({ r, s, load: true, at: r.c.called[s.key] })),
+    ...r.delivered.map((s) => ({ r, s, load: false, at: timeOf(r, s) })),
+  ]).filter((e) => e.s.place).sort((a, b) => b.at - a.at);
+  if (!events.length) return null;
+  const { place } = events[0].s;
+  if (hereNow() && listed(place) && placeKey(where.place) !== placeKey(listed(place))) return null;
+  const elsewhere = events.findIndex((e) => !samePlace(e.s.place, place));
+  const picked = new Map();
+  for (const { r, s, load } of elsewhere < 0 ? events : events.slice(0, elsewhere)) if (load && !out.includes(r)) picked.set(r, [...(picked.get(r) ?? []), s.key]);
+  const fresh = [];
+  const none = [];
+  const more = new Set();
+  const nowhere = Object.keys(units).filter((id) => units[id].scu === 0 && !later.some((list) => list.includes(id)));
+  for (const [r, keys] of picked) {
+    const open = keys.some((k) => !r.got[k]);
+    const before = [...r.loaded, ...r.pickups.filter((s) => r.c.called?.[s.key])].some((s) => !keys.includes(s.key) && !r.got[s.key]);
+    for (const id of new Set([...aboard.map((b) => b.unit), ...nowhere].filter((u) => units[u].contract === r))) {
+      const from = id.includes('@') ? id.slice(id.lastIndexOf('@') + 1) : null;
+      if (from ? keys.includes(from) : open && !before) (units[id].scu === 0 ? none : fresh).push(id);
+      else if (!from && open) more.add(r);
+    }
+  }
+  if (!fresh.length && !none.length && !more.size) return null;
+  const stop = plan && route.plan.stops[0];
+  const pending = Boolean(stop?.load.length && !stop.unload.length && samePlace(ready[stop.load[0][0]].pickups[stop.load[0][1]].place, place));
+  if (pending) for (const [c] of stop.load) more.add(ready[c]);
+  const after = pending ? plan.steps[0].after : aboard;
+  const before = aboard.filter((b) => !fresh.includes(b.unit));
+  // In the order the plan had: what leaves last goes in first.
+  const ids = [...fresh, ...(pending ? plan.steps[0].load.map((l) => l.unit) : [])].sort((a, b) => units[b].stop - units[a].stop || units[b].scu - units[a].scu);
+  const holdOf = new Map(rows.flatMap((row) => row.holds.map((h) => [h.index, h])));
+  const load = ids.map((unit, k) => {
+    const own = after.filter((b) => b.unit === unit);
+    return { unit, row: own[0].row, hold: own[0].hold, ...neighbours(own, [...before, ...after.filter((b) => ids.slice(0, k).includes(b.unit))], holdOf) };
+  });
+  const stowed = !pending && [...picked].every(([r, keys]) => keys.every((k) => r.c.cargo.stowed?.[k]));
+  return { place, step: { before, after, load, blocks: [] }, more, none: [...none, ...(pending ? later[0] : [])], picked: [...picked], pending, stowed };
+}
+/** Notes whether the cargo of these pickups is in its place. */
+const setStowed = (picked, value) => { for (const [r, keys] of picked) setCargo(r.id, { stowed: { ...contracts[r.id]?.cargo?.stowed, ...Object.fromEntries(keys.map((k) => [k, value])) } }); };
 
 function buildLoad(pane, route, stowage) {
   pane.replaceChildren();
@@ -2552,27 +3339,46 @@ function buildLoad(pane, route, stowage) {
   drawShipChoice(opts);
   const ship = chosenShip();
   if (!ship) { say('Board a ship once while connected, and it can be chosen here.'); return; }
-  const outside = stowage?.why === 'outside';
-  if (!outside) {
+  const apart = carriesOutside(ship);
+  const outside = apart || stowage?.why === 'outside';
+  const isOpen = loadEnd(ship) === 'open';
+  const way = wayIn(ship.cls, shipCargo[ship.cls]?.data);
+  if (!outside && (apart === false || stowage)) {
     const ends = element('div', opts);
     ends.className = 'ends';
     ends.setAttribute('role', 'group');
-    ends.setAttribute('aria-label', 'Where the ship\'s cargo ramp is');
-    element('span', ends, 'Ramp at the');
-    for (const end of ['front', 'rear']) {
-      const button = element('button', ends, end);
+    ends.setAttribute('aria-label', 'Where the ship is loaded from');
+    element('span', ends, 'Load from');
+    const doors = doorsOf(ship);
+    const { end: now, from } = rampOf(ship);
+    // With a door for each grid there is nothing to choose, unless the deck is wrong about the ship.
+    const asked = !doors || now !== 'doors' || endsShown === ship.cls;
+    if (!asked) element('b', ends, doors.words);
+    for (const [end, words] of asked ? [...(doors ? [['doors', 'Each grid\'s own door']] : []), ['front', 'Front'], ['rear', 'Rear'], ['open', 'Open, no ramp']] : []) {
+      const button = element('button', ends, words);
       button.type = 'button';
       button.dataset.focus = `end ${end}`;
-      button.setAttribute('aria-pressed', String(loadEnd(ship) === end));
+      button.setAttribute('aria-pressed', String(now === end));
       button.addEventListener('click', () => {
         loadEnds = { ...loadEnds, [ship.cls]: end };
+        if (end === 'doors') delete loadEnds[ship.cls]; // As the deck has it, which is no choice of the player's.
+        endsShown = '';
         store(LOAD_END_KEY, JSON.stringify(loadEnds));
         drawRoute();
       });
     }
-    const { from } = rampOf(ship);
     if (from) element('small', ends, from);
+    if (!asked) {
+      const button = element('button', ends, 'Choose one end instead');
+      button.type = 'button';
+      button.dataset.focus = 'end choose';
+      button.title = 'If this is not how the ship is loaded in the game: plan all its grids from one end';
+      button.addEventListener('click', () => { endsShown = ship.cls; drawRoute(); });
+    }
+    const note = gridNote(ship.cls, shipCargo[ship.cls]?.data);
+    if (note) say(note);
   }
+  if (outside) { say(`The ${ship.name} carries its boxes outside, or FleetYards.net does not say where its grids are, so there is no plan of what goes behind what.`); return; }
   if (!route?.plan?.stops) {
     say(route?.ready.length || route?.left.length ? 'There is no route for the ticked contracts: the Route view says why.' : 'Tick cargo contracts in the Contracts view to plan a load.');
     return;
@@ -2586,155 +3392,367 @@ function buildLoad(pane, route, stowage) {
     && (c.cargo?.aboard?.length || Object.keys(c.called ?? {}).length || stopsOf(c).pickups.some((s) => s.state === 'complete')));
   if (loose.length) say(`Not ticked, but some of it may be on board: ${loose.map(([, c]) => nameOf({ c })).join(', ')}. This plan keeps no room for it.`, 'warning');
   if (stowage.out?.length) say(`Left out: ${stowage.out.map(nameOf).join(', ')}. This plan keeps no room for it.`, 'warning');
-  const { why, rows, units, plan } = stowage;
+  const { why, rows, units } = stowage;
   const whereIs = (list) => {
     const box = element('div', pane);
     box.className = 'opts';
     for (const r of list) drawWhere(box, r, rows, ship.cls);
   };
-  if (why === 'end') { say(rampOf(ship).both ? `The ${ship.name} has ramps at both ends. Choose the one you load through, above.`
-    : `Which end do you load the ${ship.name} from? Choose it above: the deck's sources do not say where its ramp is.`, 'warning'); return; }
-  if (outside) { say(`The ${ship.name} carries its boxes outside, or FleetYards.net does not say where its grids are, so there is no plan of what goes behind what.`); return; }
+  if (why === 'end') { say(rampOf(ship).both ? `The ${ship.name} can be loaded from the front and from the rear. Choose the end you use, above.`
+    : `Which end do you load the ${ship.name} from? Choose it above: the deck's sources do not say.`, 'warning'); return; }
   if (why === 'limit') { say(`The largest box of ${stowage.contracts.map(nameOf).join(', ')} is not known. Choose it in the Contracts view.`, 'warning'); return; }
   if (why === 'where') {
     say('Some cargo came on board without a plan. Where is it?', 'warning');
     whereIs(stowage.contracts);
     return;
   }
+  drawRouteChoices(pane, route);
+  // What finds no place later is said at its stop.
+  const later = new Set(why === 'full' ? [] : stowage.later);
+  for (const r of stowage.short ?? []) {
+    const own = Object.keys(units).filter((id) => units[id].contract === r && units[id].loose && !later.has(id)).map((id) => units[id]);
+    if (!own.length) continue;
+    const loose = own.reduce((sum, u) => addBoxes(sum, u.loose), {});
+    const ask = r.split && r.open > 0;
+    const them = boxCount(loose) === 1 ? 'it' : 'them';
+    say(`The deck finds no place for ${boxText(loose)} of ${nameOf(r)} with what else is on board, as it would stack it. ${ask ? `It has ${r.of} pickups, so less of it may be on board${r.asks ? ': enter how much came up at each, below or in the Route view' : ''}. If not, put` : 'Put'} ${them} where you find room${route.choices?.offers.length > 1 ? ', or choose another order above' : ''}. The plan goes on without ${them}.`, 'warning');
+  }
   if (why === 'full') {
     const fits = route.plan.held <= route.capacity && boxCount(packBoxes(fullestLoad(route).boxes, goodHolds(shipCargo[ship.cls].data)).left) === 0;
-    say(fits ? `These loads fit the ${ship.name}, but not with a part of a bay for each contract. Untick one, or load without this plan: boxes show only their goods, not their contract.`
-      : `By the deck's estimate these boxes do not fit the ${ship.name}'s grids. Untick a contract. The cargo plan in the Route view has the details.`, 'warning');
+    say(fits ? `These loads fit the ${ship.name}, but the deck found no way to stack them that keeps each load apart. Untick one, or load without this plan: boxes show only their goods, not their contract.`
+      : `By the deck's estimate these boxes do not fit the ${ship.name}'s grids on this route. Choose another above, if there is one, or untick a contract. The cargo plan in the Route view has the details.`, 'warning');
     whereIs([...stowage.onBoard, ...stowage.out]);
-    return;
   }
+  const loading = loadingNow(route, stowage);
+  if (loading?.stowed) {
+    const again = element('button', element('p', pane), `Show the loading at ${placeWords(loading.place)} again`);
+    again.type = 'button';
+    again.dataset.focus = 'stowed';
+    again.addEventListener('click', () => setStowed(loading.picked, false));
+  }
+  const now = loading?.stowed ? null : loading;
+  if (why === 'full' && !now) return;
 
-  const key = route.plan.stops.map((s) => placeKey(route.places[s.at])).join('|');
+  // The stops as listed: the loading going on first, then those of the route.
+  const listed = why === 'full' ? [] : route.plan.stops.map((stop, i) => ({ step: stowage.plan.steps[i], place: stopPlace(route, stop), more: new Set(stop.load.map(([c]) => route.ready[c])), key: placeKey(route.places[stop.at]), label: String(i + 1), none: stowage.none[i], away: stowage.away[i], leave: alsoHere(route, stop) }));
+  const nowAt = now && listedPlace(now.place, wiki.places);
+  const entries = now ? [{ step: now.step, place: { name: placeWords(now.place), where: now.place.where }, more: now.more, key: nowAt ? placeKey(nowAt) : now.place.name, label: now.pending ? '1' : '•', now: true, none: now.none, away: [], leave: now.pending ? listed[0].leave : alsoHere(route, null, now.place) }, ...listed.slice(now.pending ? 1 : 0)] : listed;
+  const key = entries.map((e) => e.key).join('|');
   if (loadStop.key !== key) loadStop = { key, at: 0, loaded: false };
-  const show = (at, loaded = false) => { loadStop = { key, at, loaded }; drawRoute(); };
+  // Cargo steps: unloading and loading at one stop are two.
+  const unloadsAt = entries.map(({ step: s }) => s.before.some((p) => !s.after.some((q) => q.unit === p.unit)));
+  const turns = entries.flatMap((e, at) => [...(unloadsAt[at] ? [{ at, loaded: false }] : []), ...(e.more.size || !unloadsAt[at] ? [{ at, loaded: true }] : [])]);
+  const shown = Math.max(0, turns.findIndex((t) => t.at === loadStop.at && (t.loaded === loadStop.loaded || !unloadsAt[t.at])));
+  const show = ({ at, loaded }) => { loadStop = { key, at, loaded }; drawRoute(); };
+  const atStop = turns[shown].at;
   const boxes = (id) => boxText(units[id].boxes);
+  const looseWords = (id) => (units[id].loose ? `${units[id].sure ? 'No' : 'If all of it comes up here, no'} place for ${boxText(units[id].loose)}: put ${boxCount(units[id].loose) === 1 ? 'it' : 'them'} where you find room, or choose another order` : '');
   const split = element('div', pane);
   split.className = 'split';
   const list = element('ol', split);
-  route.plan.stops.forEach((stop, i) => {
-    const step = plan.steps[i];
-    const place = stopPlace(route, stop);
+  entries.forEach((entry, i) => {
+    const { step, place } = entry;
     const item = element('li', list);
-    if (i === loadStop.at) item.className = 'next';
-    item.addEventListener('click', () => show(i));
-    const number = element('button', item, String(i + 1));
+    if (i === atStop) item.className = 'next';
+    item.addEventListener('click', () => show(turns.find((t) => t.at === i)));
+    const number = element('button', item, entry.label);
     number.type = 'button';
     number.className = 'n';
     number.dataset.focus = `stop ${i}`;
-    number.setAttribute('aria-label', `Show stop ${i + 1}, ${place.name}`);
-    if (i === loadStop.at) number.setAttribute('aria-current', 'true');
+    number.setAttribute('aria-label', entry.now ? `Show the loading now, ${place.name}` : `Show stop ${entry.label}, ${place.name}`);
+    if (i === atStop) number.setAttribute('aria-current', 'true');
     const name = element('span', item, place.name);
     name.className = 'stop';
     if (place.where) element('small', name, place.where);
-    const line = (what, id, text, ...notes) => {
-      const row = element('div', item);
-      row.className = 'do';
+    if (entry.now) element('small', name, 'Loading now').className = 'now';
+    const parts = new Map();
+    /** The lines of one cargo step, which shows its picture when clicked. */
+    const partOf = (turn) => {
+      if (parts.has(turn)) return parts.get(turn);
+      const part = element('div', item);
+      part.className = 'part';
+      if (turn === turns[shown]) part.dataset.shown = '';
+      part.addEventListener('click', (event) => { event.stopPropagation(); show(turn); });
+      parts.set(turn, part);
+      return part;
+    };
+    const line = (what, { contract, tag, to }, text, ...notes) => {
+      const turn = turns.find((t) => t.at === i && t.loaded === (what.startsWith('Load') || what === 'Leave' || !unloadsAt[i])) ?? turns.find((t) => t.at === i);
+      const row = element('div', partOf(turn));
+      row.className = what === 'Leave' ? 'do leave' : 'do';
       element('small', row, what);
-      drawLetter(row, units[id].contract.c);
+      drawLetter(row, contract.c, tag, to);
       const words = element('span', row, text);
       words.className = 'cargo';
       for (const [note, className = ''] of notes) if (note) element('small', words, note).className = className;
     };
-    const rowsOf = (id, pieces) => [...new Set(pieces.filter((p) => p.unit === id).map((p) => rows[p.row].holds.find((h) => h.index === p.hold).words))].join(' and ');
+    /** Where a load is: "right bay, left side". */
+    const rowsOf = (id, boxes) => {
+      const own = boxes.filter((b) => b.unit === id);
+      return [...new Set(own.map((b) => b.hold))].map((index) => {
+        const here = own.filter((b) => b.hold === index);
+        const hold = rows[here[0].row].holds.find((h) => h.index === index);
+        const [from, to] = [Math.min(...here.map((b) => b.x)), Math.max(...here.map((b) => b.x + b.dx))];
+        const off = (from + to - hold.x) / 2;
+        const [less, more] = !hold.out ? ['left side', 'right side'] : hold.out === 'left' || hold.out === 'right' ? ['towards the front', 'towards the rear'] : ['left half', 'right half'];
+        // A grid with doors on both sides, in one for boxes as wide as the room.
+        const [near, far] = [Math.min(...here.map((b) => b.y)), Math.max(...here.map((b) => b.y + b.dy))];
+        const across = !hold.whole ? '' : (far - near) / hold.y > 0.7 ? ', across the full width' : near + far < hold.y ? ', left side' : ', right side';
+        return `${hold.words}${across}${(to - from) / hold.x > 0.7 ? '' : `, ${Math.abs(off) < 0.5 ? 'in the middle' : off < 0 ? less : more}`}`;
+      }).join(' and ');
+    };
+    /** The same with the doors it goes through, if rooms have their own: "room 2, right side, through the right door". */
+    const waysOf = (id, boxes) => {
+      if (!rows[0].out) return rowsOf(id, boxes);
+      const own = boxes.filter((b) => b.unit === id).sort((a, b) => a.row - b.row);
+      const ways = [...new Set(own.map((b) => rows[b.row].holds[0].way[0]))];
+      return ways.map((words) => `${rowsOf(id, own.filter((b) => rows[b.row].holds[0].way[0] === words))}, ${words}`).join('; ');
+    };
+    /** Where cargo in the way is, if rooms have their own doors. */
+    const inWayAt = ({ unit, of }) => {
+      const there = step.before.filter((p) => rows[p.row].out && p.unit === unit && step.before.some((q) => of.includes(q.unit) && q.row === p.row));
+      return there.length ? ` in ${waysOf(unit, there)}` : '';
+    };
     for (const b of step.blocks) {
-      line('Move', b.unit, `${units[b.unit].good}, ${boxes(b.unit)}`, [`In the way of ${[...new Set(b.of.map((id) => nameOf(units[id].contract)))].join(' and ')}: take it out first, then put it back`, 'warning']);
+      const of = b.of.map((id) => boxesOf(units[id])).join(' and ');
+      line(isOpen ? 'Maybe' : 'Move', units[b.unit], `${units[b.unit].good}, ${boxText(b.boxes)}`, [isOpen ? `May need moving, if it holds ${of} in` : `In the way of ${of}${inWayAt(b)}: take ${boxCount(b.boxes) === 1 ? 'it' : 'them'} out first, then put ${boxCount(b.boxes) === 1 ? 'it' : 'them'} back${b.lower ? ', lower down in the same place' : ''}`, 'warning']);
     }
     const gone = Object.keys(units).filter((id) => step.before.some((p) => p.unit === id) && !step.after.some((p) => p.unit === id));
-    for (const id of gone) line('Unload', id, `${units[id].scu} SCU ${units[id].good}`, [`${boxes(id)} · ${rowsOf(id, step.before)}`]);
-    step.load.forEach(({ unit: id, behind }, k) => {
-      const { contract: r, scu, good, to } = units[id];
+    const told = new Set();
+    for (const id of gone) {
+      const { contract: r } = units[id];
+      const twins = [...new Set(gone.filter((o) => lookOf(units[o]) === lookOf(units[id]) && units[o].contract !== r).map((o) => units[o].contract))];
+      const tell = twins.length && !told.has(lookOf(units[id]));
+      if (tell) told.add(lookOf(units[id]));
+      const stay = notApart(id, step.before).filter((o) => !gone.includes(o) && lookOf(units[o]) === lookOf(units[id]));
+      line('Unload', units[id], `${units[id].whole ?? units[id].scu} SCU ${units[id].good}`, [`${boxes(id)} · ${waysOf(id, step.before)}`],
+        [units[id].loose ? `And ${boxText(units[id].loose)} without a place in the plan, from where you put ${boxCount(units[id].loose) === 1 ? 'it' : 'them'}` : '', 'warning'],
+        [stay.length ? `${allBoxesOf(stay.map((o) => units[o]))} look the same, or may, and stand among them. They stay on board` : '', 'warning'],
+        [tell ? `${units[id].good} for ${[r, ...twins].map(nameOf).join(' and ')}: each box counts only for its own contract. A red exclamation mark on a box in the elevator's list means it is another's` : '', 'warning']);
+    }
+    for (const id of entry.away) line('Unload', units[id], `${units[id].whole} SCU ${units[id].good}`, [`${boxText(units[id].loose)} without a place in the plan, from where you put ${boxCount(units[id].loose) === 1 ? 'it' : 'them'}`, 'warning']);
+    const warned = new Set(); // Once for each contract is enough.
+    /** The side towards the door they share. */
+    const sideTo = (id, behind) => rows[step.after.find((b) => b.unit === id && step.after.some((o) => o.unit === behind && o.row === b.row))?.row ?? 0].holds[0].way[1];
+    step.load.forEach(({ unit: id, behind, among }, k) => {
+      const { contract: r, scu, good, to, stop: last, sure } = units[id];
+      const wait = waitFor(id, step.load.slice(k + 1).map((l) => l.unit), step.after);
+      const own = among.filter((u) => units[u].kin === units[id].kin); // Of the same contract, from an earlier pickup.
+      const top = onTopOf(id, own, step.after);
+      const [together, mixed] = [among.filter((u) => units[u].stop === last && !own.includes(u)), among.filter((u) => units[u].stop !== last)];
       const same = [...new Set(step.after.map((p) => units[p.unit].contract).filter((o) => o !== r && goodsOf(o).some((g) => goodsOf(r).includes(g))))];
-      line(step.load.length > 1 ? `Load ${k + 1}` : 'Load', id, `${r.split ? 'part of ' : ''}${scu} SCU ${good} → ${to}`,
-        [`${boxes(id)} · ${rowsOf(id, step.after)}, ${behind ? `on the ramp side of ${nameOf(units[behind].contract)}` : 'far end from the ramp'}`],
-        [r.split ? `One of ${r.of} pickups: keep the rest of its space free` : ''],
-        [same.length ? `Same goods as ${lettersOf(same)}: the boxes look alike, so keep them apart` : '', 'warning']);
+      line(step.load.length > 1 ? `Load ${k + 1}` : 'Load', units[id], `${sure ? '' : 'part of '}${units[id].whole ?? scu} SCU ${good} → ${to}`,
+        [`${boxes(id)} · ${waysOf(id, step.after)}, ${isOpen ? (behind ? `right behind ${boxesOf(units[behind])}, no gap` : 'from the front, no gaps')
+          : rows[0].out ? (behind ? `on the ${sideTo(id, behind)} side of ${boxesOf(units[behind])}` : 'as far in as it goes')
+          : behind ? `on the ${way} side of ${boxesOf(units[behind])}` : among.length ? `as far from the ${way} as it goes` : `far end from the ${way}`}`],
+        [looseWords(id), 'warning'],
+        [own.length ? `Fills up the space around its other boxes: ${boxCount(top) === 0 ? 'next to them' : boxCount(top) === boxCount(units[id].boxes) ? 'on top of them' : `${boxText(top)} on top of them, the rest next to them`}` : ''],
+        [together.length ? `Beside or on ${allBoxesOf(together.map((u) => units[u]))}, for the same stop` : ''],
+        [mixed.length ? `Mixed in with ${allBoxesOf(mixed.map((u) => units[u]))}, for another stop: the deck found no way to keep them apart` : '', 'warning'],
+        [wait.on.length ? `Keep ${boxText(wait.boxes)} until ${allBoxesOf(wait.on.map((u) => units[u]))} ${wait.on.length === 1 ? 'are' : 'are all'} in: ${boxCount(wait.boxes) === 1 ? 'it stands' : 'they stand'} on those` : ''],
+        [sure ? '' : `One of ${r.open} pickups${r.open < r.of ? ' without an amount' : ''}: keep the rest of its space free`],
+        [same.length && !warned.has(r) ? `Same goods as ${lettersOf(same)}: the boxes look alike, so keep the contracts apart` : '', 'warning']);
+      warned.add(r);
     });
     // Further pickups of a contract that is partly on board.
-    for (const c of new Set(stop.load.map(([o]) => o))) {
-      const id = Object.keys(units).find((u) => units[u].contract === route.ready[c]);
-      if (!id || step.load.some((l) => units[l.unit].contract === route.ready[c])) continue;
-      line('Load', id, `more of the ${route.ready[c].total} SCU ${route.ready[c].good}`, [`into the space kept for it · ${rowsOf(id, step.after)}`]);
+    for (const r of entry.more) {
+      const own = Object.keys(units).filter((u) => units[u].contract === r);
+      if (!own.some((u) => step.after.some((p) => p.unit === u)) || step.load.some((l) => units[l.unit].contract === r)) continue;
+      line('Load', { contract: r, tag: r.c.letter }, `more of the ${r.total} SCU ${r.good}`, [`into the space kept for it · ${[...new Set(own.map((u) => waysOf(u, step.after)))].join(' and ')}`]);
+    }
+    for (const id of entry.none) line('Load', units[id], `${units[id].sure ? '' : 'part of '}${units[id].whole} SCU ${units[id].good} → ${units[id].to}`, [looseWords(id), 'warning']);
+    for (const o of entry.leave) line('Leave', { contract: o, tag: o.c.letter }, `${goodsOf(o).join(', ') || 'cargo'}${boundFor(o)}`, [o.note]);
+    for (const [r, keys] of entry.now ? now.picked.filter(([x]) => x.asks) : []) {
+      for (const k of keys) {
+        const row = element('div', item);
+        row.className = 'stow';
+        row.addEventListener('click', (event) => event.stopPropagation());
+        drawLetter(row, r.c);
+        drawGot(row, r, k, place.name);
+        element('small', row, `How much of ${nameOf(r)} came up? The game does not say, and without it the plan keeps room for all ${r.total} SCU.`);
+      }
+    }
+    if (entry.now && !now.pending) {
+      const row = element('div', item);
+      row.className = 'stow';
+      const button = element('button', row, 'All in place');
+      button.type = 'button';
+      button.dataset.focus = 'stowed';
+      button.addEventListener('click', (event) => { event.stopPropagation(); setStowed(now.picked, true); });
+      element('small', row, 'The game counts it as loaded already. This stays here until you click, or leave.');
     }
   });
 
-  const step = plan.steps[loadStop.at];
-  const place = stopPlace(route, route.plan.stops[loadStop.at]);
-  const unloads = step.before.some((p) => !step.after.includes(p));
-  const both = unloads && step.load.length > 0;
-  const loaded = !unloads || (both && loadStop.loaded);
+  const { loaded } = turns[shown];
+  const { step, place, more } = entries[atStop];
   const view = element('div', split);
   view.className = 'view';
-  element('h3', view, `${loaded ? step.load.length ? 'After loading' : 'On board' : 'Unloading'} at ${place.name}`);
-  if (both) {
-    const turns = element('div', view);
-    turns.className = 'ends';
-    for (const [text, value] of [['Unloading', false], ['After loading', true]]) {
-      const button = element('button', turns, text);
-      button.type = 'button';
-      button.dataset.focus = `loaded ${value}`;
-      button.setAttribute('aria-pressed', String(loaded === value));
-      button.addEventListener('click', () => show(loadStop.at, value));
-    }
+  element('h3', view, `${entries[atStop].now ? 'Loading now' : loaded ? 'After loading' : 'Unloading'} at ${place.name}`);
+  const walk = element('div', view);
+  walk.className = 'walk';
+  for (const [text, by] of [['Previous', -1], ['Next', 1]]) {
+    const button = element('button', walk, text);
+    button.type = 'button';
+    button.dataset.focus = `cargo step ${by}`;
+    // Not disabled at the ends, so that it keeps the focus.
+    button.setAttribute('aria-disabled', String(!turns[shown + by]));
+    button.addEventListener('click', () => {
+      if (!turns[shown + by]) return;
+      show(turns[shown + by]);
+      $('load-view').querySelector('.part[data-shown]')?.scrollIntoView({ block: 'nearest' });
+    });
+    if (by < 0) element('span', walk, `Cargo step ${shown + 1} of ${turns.length}`).setAttribute('aria-live', 'polite');
   }
-  drawHold(view, { rows, units, step, loaded, end: loadEnd(ship) });
-  if (stowage.onBoard.length && rows.length > 1) {
+  const picture = { rows, units, step, loaded, more, end: loadEnd(ship), way };
+  // From above, or in 3D if the player chose that: see hold3d.js.
+  if (!drawSolidHold(view, picture, { cls: ship.cls, hangs: hangsUnder(ship.cls, shipCargo[ship.cls].data), holds: goodHolds(shipCargo[ship.cls].data), around: loadEnds[ship.cls] && loadEnds[ship.cls] !== 'open' ? null : aroundBoxes(ship.cls, shipCargo[ship.cls].data) })) drawHold(view, picture);
+  if (why !== 'full' && stowage.onBoard.length && rows.length > 1) {
     say('On board now, by the plan. Change it if you put it elsewhere:');
     whereIs(stowage.onBoard);
   }
   say('A plan, not a view of your hold: the deck cannot see where boxes are. Boxes are an estimate, largest allowed box first. Grids from FleetYards.net.');
 }
 
+/** The areas that loads take in a grid, seen from above: [{ ids, x, dx, y, dy }]. Loads whose areas overlap have
+ *  one together: they stand on or between each other. */
+function blocksOf(boxes) {
+  let areas = [...new Set(boxes.map((b) => b.unit))].map((id) => {
+    const own = boxes.filter((b) => b.unit === id);
+    return { ids: [id], x0: Math.min(...own.map((b) => b.x)), x1: Math.max(...own.map((b) => b.x + b.dx)), y0: Math.min(...own.map((b) => b.y)), y1: Math.max(...own.map((b) => b.y + b.dy)) };
+  });
+  for (let joined = true; joined;) {
+    joined = false;
+    for (const a of areas) {
+      const b = areas.find((o) => o !== a && a.x0 < o.x1 && o.x0 < a.x1 && a.y0 < o.y1 && o.y0 < a.y1);
+      if (!b) continue;
+      areas = [...areas.filter((o) => o !== a && o !== b), { ids: [...a.ids, ...b.ids], x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1) }];
+      joined = true;
+      break;
+    }
+  }
+  return areas.map(({ ids, x0, x1, y0, y1 }) => ({ ids, x: x0, dx: x1 - x0, y: y0, dy: y1 - y0 }));
+}
+/**
+ * The rooms of a ship whose grids have doors of their own, one after the other from the front, each with its grids where they are and its
+ * doors marked: { grids, widths, unit }, the element of each grid by its `index` and its part of the picture's width, and how many rem a cell is long. `used`: the
+ * rows with cargo in them. A room without any is one line, so that a long ship fits.
+ */
+function drawRooms(parent, rows, used) {
+  const rooms = [...new Set(rows.map((row) => row.room))].map((room) => rows.filter((row) => row.room === room));
+  const isUsed = (own) => own.some((row) => used.has(rows.indexOf(row)));
+  const spanOf = (own, axis) => {
+    const list = own.flatMap((row) => row.holds);
+    return [Math.min(...list.map((h) => h.at[axis])), Math.max(...list.map((h) => h.at[axis] + h.size[axis]))];
+  };
+  const cells = rooms.filter(isUsed).reduce((sum, own) => sum + spanOf(own, 1)[1] - spanOf(own, 1)[0], 0);
+  const unit = Math.min(1.3, 24 / cells);
+  const [grids, widths] = [new Map(), new Map()];
+  for (const own of rooms) {
+    const [name] = own[0].name.split(',');
+    const room = element('div', parent);
+    room.className = 'room';
+    const doors = new Map(own.flatMap((row) => row.holds.flatMap((h) => (h.out === row.out ? [[row.out, h.way[2]]] : []))));
+    if (!isUsed(own)) { room.dataset.empty = ''; element('h4', room, `${name} · empty`); continue; }
+    element('h4', room, name);
+    const list = own.flatMap((row) => row.holds);
+    // Across, the free floor between grids is drawn narrow: it is the boxes that need the room.
+    const edges = [...new Set(list.flatMap((h) => [h.at[0], h.at[0] + h.size[0]]))].sort((a, b) => a - b);
+    let far = 0;
+    const across = new Map(edges.map((edge, i) => {
+      if (i) far += list.some((h) => h.at[0] < edge - 0.05 && h.at[0] + h.size[0] > edges[i - 1] + 0.05) ? edge - edges[i - 1] : Math.min(0.3, edge - edges[i - 1]);
+      return [edge, far];
+    }));
+    const [front, rear] = spanOf(own, 1);
+    for (const side of ['front', 'left', 'floor', 'right', 'rear']) {
+      if (side !== 'floor') {
+        if (doors.has(side)) { const door = element('p', room, doors.get(side)); door.className = 'door'; door.dataset.side = side; }
+        continue;
+      }
+      const floor = element('div', room);
+      floor.className = 'floor';
+      floor.style.height = `${(rear - front) * unit}rem`;
+      for (const h of list) {
+        const grid = element('div', floor);
+        grids.set(h.index, grid);
+        widths.set(h.index, (across.get(h.at[0] + h.size[0]) - across.get(h.at[0])) / far);
+        const [x0, x1] = [across.get(h.at[0]), across.get(h.at[0] + h.size[0])];
+        Object.assign(grid.style, { left: `${x0 / far * 100}%`, width: `${(x1 - x0) / far * 100}%`, top: `${(h.at[1] - front) * unit}rem`, height: `${h.size[1] * unit}rem` });
+      }
+    }
+  }
+  return { grids, widths, unit };
+}
 /** The grids from above, front of the ship up, with a block for each load. */
-function drawHold(parent, { rows, units, step, loaded, end }) {
+function drawHold(parent, { rows, units, step, loaded, more, end, way }) {
   const mark = (where) => {
-    const node = element('p', parent, where === end ? `Ramp · ${where} of the ship` : `${where === 'front' ? 'Front' : 'Rear'} of the ship`);
+    const node = element('p', parent, where === end ? `${way === 'ramp' ? 'Ramp' : 'Opening'} · ${where} of the ship` : `${where === 'front' ? 'Front' : 'Rear'} of the ship`);
     node.className = where === end ? 'ramp' : 'quiet';
   };
   mark('front');
   const bays = element('div', parent);
-  bays.className = 'bays';
+  bays.className = end === 'doors' ? 'rooms' : 'bays';
   const cells = Math.max(...rows.map((row) => row.holds.reduce((sum, h) => sum + h.y, 0)));
   const unit = Math.min(1.25, 24 / cells); // rem for one cell
-  const pieces = loaded ? step.after : step.before;
+  const boxes = loaded ? step.after : step.before;
+  const drawn = end === 'doors' ? drawRooms(bays, rows, new Set(boxes.map((b) => b.row))) : null;
   for (const [r, row] of rows.entries()) {
-    const bay = element('div', bays);
-    bay.className = 'bay';
-    if (rows.length > 1) element('h4', bay, rows.length > 3 ? String(r + 1) : row.name).title = row.name;
+    const bay = drawn ? null : element('div', bays);
+    if (bay) bay.className = 'bay';
+    if (bay && rows.length > 1) element('h4', bay, rows.length > 3 ? String(r + 1) : row.name).title = row.name;
     let beside = null;
     let rank = null;
     const ranks = [...new Set(row.holds.map((h) => h.rank))];
     for (const hold of (end === 'front' ? ranks.reverse() : ranks).flatMap((n) => row.holds.filter((h) => h.rank === n))) {
-      if (hold.rank !== rank) {
+      if (bay && hold.rank !== rank) {
         beside = element('div', bay);
         beside.className = 'beside';
         rank = hold.rank;
       }
-      const grid = element('div', beside);
+      const grid = drawn ? drawn.grids.get(hold.index) : element('div', beside);
+      if (!grid) continue; // In a room with nothing in it.
       grid.className = 'grid';
-      grid.style.flex = `${hold.x} 1 0`;
-      grid.style.height = `${hold.y * unit}rem`;
+      if (!drawn) {
+        grid.style.flex = `${hold.x} 1 0`;
+        grid.style.height = `${hold.y * unit}rem`;
+      }
       grid.title = `${hold.x * hold.y * hold.z} SCU, boxes up to ${hold.max_box} SCU`;
-      for (const p of pieces.filter((x) => x.hold === hold.index)) {
-        const { contract, good, to } = units[p.unit];
-        const [state, words] = !loaded && step.blocks.some((b) => b.unit === p.unit) ? ['move', 'Move first']
-          : !loaded && !step.after.includes(p) ? ['out', 'Out now']
-          : loaded && step.load.some((l) => l.unit === p.unit) ? ['new', 'New here'] : ['', `→ ${to}`];
+      const here = boxes.filter((b) => b.hold === hold.index);
+      const [wide, long] = hold.size ?? [hold.x, hold.y];
+      const place = (node, { x, dx, y, dy }) => {
+        node.style.left = `${x / wide * 100}%`;
+        node.style.width = `${dx / wide * 100}%`;
+        node.style[end === 'front' ? 'bottom' : 'top'] = `${y / long * 100}%`;
+        node.style.height = `${dy / long * 100}%`;
+      };
+      // A load can be in several rooms, and in the way in only some of them.
+      const isHere = ({ of }) => !drawn || step.before.some((b) => of.includes(b.unit) && b.row === r);
+      const stateOf = (id) => (!loaded && step.blocks.some((b) => b.unit === id && isHere(b)) ? ['move', end === 'open' ? 'May need moving' : 'Move first']
+        : !loaded && !step.after.some((b) => b.unit === id) ? ['out', 'Out now']
+        : loaded && step.load.some((l) => l.unit === id) ? ['new', 'New here']
+        : loaded && more.has(units[id].contract) ? ['new', 'More here'] : ['', '']);
+      for (const { ids, ...seen } of blocksOf(here)) {
+        const area = drawn ? inShip(hold, seen) : seen;
         const block = element('div', grid);
         block.className = 'block';
+        place(block, area);
+        if (ids.length === 1) tintLoad(block, units[ids[0]].tag);
+        const states = ids.map(stateOf);
+        const state = ['move', 'out', 'new'].find((s) => states.some(([own]) => own === s));
         if (state) block.dataset.state = state;
-        if (p.length * unit < 5) block.classList.add('short');
-        block.style[end === 'front' ? 'bottom' : 'top'] = `${p.from / hold.y * 100}%`;
-        block.style.height = `${p.length / hold.y * 100}%`;
-        block.title = `${nameOf(contract)}: ${good}, ${boxText(p.boxes)}, to ${to}`;
-        element('b', block, contract.c.letter ?? '');
-        element('span', block, good);
-        element('small', block, boxText(p.boxes));
-        element('em', block, words);
+        if (drawn ? area.dx / wide * drawn.widths.get(hold.index) < 0.35 : area.dx / hold.x < 0.5) block.classList.add('narrow');
+        if (area.dy * (drawn?.unit ?? unit) < 5.8 * ids.length) block.classList.add('short');
+        const textOf = (id) => boxText(here.filter((b) => b.unit === id).reduce((sum, b) => addBoxes(sum, { [b.size]: 1 }), {}));
+        block.title = ids.map((id) => `${units[id].tag ?? titleOf(units[id].contract.c)}: ${units[id].good}, ${textOf(id)}, to ${units[id].to}`).join('\n');
+        const oneState = states.every(([own]) => own === states[0][0]);
+        ids.forEach((id, i) => {
+          const load = element('div', block);
+          if (ids.length > 1) tintLoad(load, units[id].tag);
+          element('b', load, units[id].tag ?? '');
+          element('span', load, `→ ${units[id].to}`);
+          element('small', load, `${units[id].good}, ${textOf(id)}`);
+          if (!oneState && states[i][1]) element('em', load, states[i][1]);
+        });
+        if (oneState && states[0][1]) element('em', block, states[0][1]);
       }
     }
   }
@@ -2745,7 +3763,7 @@ function drawHold(parent, { rows, units, step, loaded, end }) {
 function fullestLoad(route) {
   const { plan, ready } = route;
   const plannedAt = (aboard, at) => ({ aboard, at, held: aboard.reduce((sum, a) => sum + a.held, 0) });
-  const start = ready.flatMap((r, contract) => (r.begun ? [{ contract, held: r.total, drops: r.drops.map((_, i) => i) }] : []));
+  const start = ready.flatMap((r, contract) => (r.begun ? [{ contract, held: r.onBoard, drops: r.drops.map((_, i) => i) }] : []));
   const full = [plannedAt(start, null), ...plan.stops.map((s) => plannedAt(s.aboard, s))].reduce((a, b) => (b.held > a.held ? b : a));
   const load = { contracts: full.aboard.length, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, noLimit: 0, after: full.at ? stopPlace(route, full.at).name : null };
   for (const { contract, held, drops } of full.aboard) {
@@ -2764,11 +3782,12 @@ function fullestLoad(route) {
 }
 
 function plannedLoad() {
-  const plan = { contracts: 0, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, noLimit: 0 };
+  const plan = { contracts: 0, scu: 0, boxes: {}, drops: new Set(), goods: {}, unknown: 0, partly: 0, noLimit: 0 };
   for (const [id, c] of listedContracts()) {
     if (!c.cargo?.plan || c.ended) continue;
     plan.contracts += 1;
     const info = cargoOf(id, c);
+    if (info.missing) plan.partly += 1;
     if (info.loads.length === 0) { if (!info.known) plan.unknown += 1; continue; }
     if (!info.limit) { plan.noLimit += 1; continue; }
     info.loads.forEach((l, i) => {
@@ -2780,8 +3799,13 @@ function plannedLoad() {
   }
   return plan;
 }
-const goodHolds = (data) => (Array.isArray(data?.holds) ? data.holds.filter((h) => ['x', 'y', 'z', 'max_box']
-  .every((k) => Number.isFinite(h[k]) && h[k] >= 0) && h.x * h.y * h.z <= 200000) : []);
+/** A ship's grids, without any that make no sense. The most a real ship has is 25 grids, and 20 cells along one
+ *  (December 2026): far more would only keep the planner busy, so such an answer is not used. */
+const MOST_HOLDS = 200;
+const MOST_CELLS = 200; // Along one side.
+const goodHolds = (data) => (Array.isArray(data?.holds) && data.holds.length <= MOST_HOLDS ? data.holds.filter((h) => h
+  && ['x', 'y', 'z'].every((k) => Number.isInteger(h[k]) && h[k] >= 1 && h[k] <= MOST_CELLS)
+  && Number.isFinite(h.max_box) && h.max_box >= 0 && h.x * h.y * h.z <= 200000) : []);
 
 async function lookUpShip(ship) {
   lookingUp = ship.cls;
@@ -2790,7 +3814,7 @@ async function lookUpShip(ship) {
     const data = await invoke('ship_cargo', { class_name: ship.cls, name: ship.name, manufacturer: ship.manufacturer });
     shipCargo[ship.cls] = { at: Date.now(), format: SHIP_CARGO_FORMAT, data };
   } catch (error) {
-    shipCargo[ship.cls] = { at: Date.now(), error: String(error), data: shipCargo[ship.cls]?.data };
+    shipCargo[ship.cls] = { ...shipCargo[ship.cls], at: Date.now(), error: String(error) };
   }
   lookingUp = null;
   store(SHIP_CARGO_KEY, JSON.stringify(shipCargo));
@@ -2860,6 +3884,7 @@ function buildPlan(route) {
   const goods = Object.entries(plan.goods).sort(([, a], [, b]) => b - a).map(([name, scu]) => `${name} ${scu} SCU`);
   if (goods.length) element('p', panel, goods.join(', '));
   if (plan.unknown) element('p', panel, `${plural(plan.unknown, 'ticked contract')} without an SCU amount yet: not counted.`).className = 'warning';
+  if (plan.partly) element('p', panel, `${plural(plan.partly, 'ticked contract')} with an amount missing for a drop-off: that part is not counted.`).className = 'warning';
   if (plan.noLimit) element('p', panel, `${plural(plan.noLimit, 'ticked contract')} without a box size: not counted.`).className = 'warning';
   element('p', panel, 'Boxes are an estimate: largest allowed box first, one load a drop-off.').className = 'quiet';
   if (!count) return;
@@ -2925,6 +3950,8 @@ function buildPlan(route) {
   }
   element('p', fit, `Grids: ${gridSummary(result.holds)}`).className = 'quiet';
   element('p', fit, `Grids from FleetYards.net${cached.error ? ', from an earlier lookup' : `, ${clock.format(cached.at)}`}. Boxes packed upright, largest first: the game may fit them differently.`).className = 'quiet';
+  const note = gridNote(ship.cls, cached.data);
+  if (note) element('p', fit, note).className = 'quiet';
 }
 
 const OUTCOMES = {
@@ -2970,14 +3997,14 @@ function contractSummary(c, info, stops, parts) {
   if (!isCargoContract(c)) return summary;
   const counted = drops.filter((d) => d.load && d.state !== 'withdrawn');
   const loads = counted.map((d) => d.load);
-  const silent = drops.filter((d) => !d.load && d.state === 'active').length;
+  const silent = silentDrops(stops).length;
   const total = loads.reduce((sum, l) => sum + l.total, 0);
   const done = counted.reduce((sum, d) => sum + (d.state === 'complete' ? d.load.total : d.load.done), 0);
-  const goods = [...new Set(loads.map((l) => l.commodity))];
-  const good = goods.length === 1 ? goods[0] : goods.length ? `${goods.length} goods` : '';
+  const goods = [...new Set(loads.map((l) => l.commodity ?? 'cargo'))];
+  const good = goods.length === 1 ? goods[0] : goods.includes('cargo') ? 'cargo' : goods.length ? `${goods.length} goods` : '';
   summary.goods = goods.length > 1 ? goods.join(', ') : '';
   if (loads.length) {
-    summary.amount = [String(total - done), `SCU${goods.length > 1 ? ',' : ''} ${good}${done ? ' left' : ''}`];
+    summary.amount = [String(total - done), `SCU${goods.length > 1 && good !== 'cargo' ? ',' : ''} ${good}${done ? ' left' : ''}${silent ? ' known so far' : ''}`];
     summary.progress = done ? `${done} of ${total} delivered` : 'none delivered';
     if (parts.stale.size || parts.unknown) Object.assign(summary, { progress: 'more delivered since', level: 'warning' });
     else if (silent) Object.assign(summary, { progress: `${plural(silent, 'drop-off')} without an amount`, level: 'warning' });
@@ -3065,10 +4092,42 @@ function drawContract(item, id, c) {
   const progress = element('span', row, c.ended ? clock.format(c.ended.at) : summary.way || cargo ? summary.progress : null);
   progress.className = 'progress';
   setData(progress, 'level', c.ended ? '' : summary.level);
-  if (summary.level) progress.title = 'Track the contract in the mobiGlas to see the amounts.';
+  if (summary.level) progress.title = parts.stale.size || parts.unknown ? 'Track the contract in the mobiGlas to see the amounts.'
+    : 'The game tells the deck only the first open objective of a tracked contract. The mobiGlas shows the others.';
 
-  if (cargo && !info.known && info.source !== 'you') drawTypedScu(id, info, item);
+  const silent = silentDrops(stops);
+  if (cargo && info.source !== 'you' && silent.length && canTypeDrops(stops) && stops.drops.length > 1) drawTypedDrops(id, silent, item);
+  else if (cargo && !info.known && info.source !== 'you') drawTypedScu(id, info, item);
   if (open) drawContractDetails(id, c, item, { stops, parts, info, cargo });
+}
+
+/** Where the cargo is in the ship stays known, but not in which boxes: the amount is another now. */
+const sameBay = (id) => (contracts[id]?.cargo?.stow ? { stow: { ...contracts[id].cargo.stow, boxes: undefined } } : {});
+/** A field for the SCU of one drop-off. */
+function drawDropScu(id, stop, parent, name) {
+  const scu = element('input', parent);
+  scu.dataset.focus = `scu ${id} ${stop.key}`;
+  scu.setAttribute('aria-label', `SCU for ${name}`);
+  Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', defaultValue: stop.load?.typed ? String(stop.load.total) : '' });
+  scu.addEventListener('change', () => {
+    scu.defaultValue = scu.value; // Entered: the list may be drawn again.
+    const amount = Math.round(Number(scu.value));
+    setCargo(id, { typed: { ...contracts[id]?.cargo?.typed, [stop.key]: amount > 0 ? amount : undefined }, ...sameBay(id) });
+  });
+}
+/** The drop-offs without an amount, each with a field for it. */
+function drawTypedDrops(id, silent, parent) {
+  const line = element('div', parent);
+  line.className = 'typed';
+  element('span', line, 'The game has not told these amounts. Enter them from the mobiGlas:');
+  silent.forEach((stop, i) => {
+    const name = stop.place ? placeWords(stop.place) : `drop-off ${i + 1}, place not known`;
+    const label = element('label', line);
+    drawLetter(label, contracts[id], stop.tag, name);
+    label.append(`${name} `);
+    drawDropScu(id, stop, label, name);
+    label.append(' SCU');
+  });
 }
 
 function drawTypedScu(id, info, parent) {
@@ -3079,7 +4138,7 @@ function drawTypedScu(id, info, parent) {
   Object.assign(scu, { type: 'number', min: '1', max: '100000', step: '1', defaultValue: info.source === 'you' ? String(info.loads[0].left) : '' });
   scu.addEventListener('change', () => {
     scu.defaultValue = scu.value; // Entered: the list may be drawn again.
-    setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null });
+    setCargo(id, { scu: Number(scu.value) > 0 ? Math.round(Number(scu.value)) : null, ...sameBay(id) });
   });
   if (info.source !== 'you') line.append(' SCU');
 }
@@ -3125,6 +4184,10 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
     element('small', node, what).className = 'what';
     const place = element('span', node, stop.place ? placeWords(stop.place) : UNKNOWN_PLACE);
     place.className = 'place';
+    if (what === 'Deliver' && stops.drops.length > 1) {
+      const tag = drawLetter(place, c, stop.tag);
+      if (tag) place.prepend(tag);
+    }
     if (!stop.place) {
       place.classList.add('quiet');
       place.title = 'The deck has not seen the game name this place. It learns it when you finish the pickup there.';
@@ -3134,9 +4197,17 @@ function drawContractDetails(id, c, item, { stops, parts, info, cargo }) {
     if (stop.place?.where) element('small', place, stop.place.where);
     if (wikiOn() && wiki.places.length && stop.place) drawFacilities(node, stop.place);
     if (!stop.load) return;
-    const load = element('span', node, `${stop.state === 'complete' ? stop.load.total : stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity}`);
+    const load = element('span', node, `${stop.state === 'complete' ? stop.load.total : stop.load.done} of ${stop.load.total} SCU ${stop.load.commodity ?? 'cargo'}`);
     load.className = 'load';
     if (c.ended || stop.state !== 'active') return;
+    if (stop.load.typed) {
+      load.replaceChildren();
+      const label = element('label', load);
+      label.className = 'typed';
+      drawDropScu(id, stop, label, stop.place ? placeWords(stop.place) : 'this drop-off');
+      label.append(' SCU');
+      element('small', load, 'Entered by you');
+    }
     if (parts.stale.has(stop.textKey) || parts.stale.has(stop.key)) {
       load.append(' or more');
       load.title = 'The game told of another delivery, but not how much. Track the contract in the mobiGlas to see it.';
@@ -3224,6 +4295,7 @@ $('contracts').addEventListener('click', () => {
   $('contracts-dialog').showModal();
   drawContracts();
 });
+$('contracts-dialog').addEventListener('close', () => drawRoute()); // Stops the search for other routes.
 $('contracts-clear').addEventListener('click', () => {
   for (const [id, c] of Object.entries(contracts)) if (c.ended) delete contracts[id];
   saveContracts();
@@ -4236,6 +5308,9 @@ let artBusy = false;
 // Turn all applies to every picture file, in use or not: a turn is only a saved setting for the
 // file, and one that is fixed or comes into use later then points the same way as the rest.
 const turnable = (art) => art.picture;
+// The line of each model being drawn now, by file, to change in place: a new list would take away the
+// keyboard's place in it. While all art loads there is one line for all.
+const modelStepLines = new Map();
 const ART_BUTTONS = ['art-reload', 'art-turn-all', 'art-reset-turns'];
 function drawArtStatus(results) {
   artResults = results;
@@ -4244,6 +5319,8 @@ function drawArtStatus(results) {
   $('art-turn-all').disabled = !results.some(turnable);
   $('art-reset-turns').disabled = !Object.values(pictureSides()).some((side) => Number.isInteger(side.turn) || Number.isInteger(side.view));
   const list = $('art-status');
+  modelStepLines.clear();
+  const underWay = new Map([...modelsUnderWay.values()].filter((model) => !model.failed).map((model) => [model.file, model]));
   list.replaceChildren(...(results.length ? results : [null]).map((art) => {
     const item = document.createElement('li');
     if (!art) {
@@ -4256,17 +5333,20 @@ function drawArtStatus(results) {
     const note = document.createElement('small');
     // A picture in use says its turn in its note already; the others say it here.
     const side = art.picture && !art.used ? pictureSide(art.file, art.model).turn : 0;
-    const text = `${art.note.replace(/\.$/, '')}${side ? `, turned ${side * 90}°` : ''}${/\.$/.test(art.note) ? '.' : ''}`;
+    const text = side ? `${art.note}${/\.$/.test(art.note) ? ' Turned' : ', turned'} ${side * 90}°${/\.$/.test(art.note) ? '.' : ''}` : art.note;
     note.textContent = text.charAt(0).toUpperCase() + text.slice(1);
     item.append(name, note);
+    if (underWay.has(art.file)) modelStepLine(item, art.file)(underWay.get(art.file));
     if (art.picture && art.used) {
       // Pictures can come in pointing the wrong way, a model seen from the wrong side, and an
       // image's background guessed wrong: these put it right, and are remembered for the file.
+      // A model with colours of its own can also be shown in the deck's.
       const row = document.createElement('span');
       row.className = 'model-side';
       const buttons = [['turn', 'Turn', 'Turn it a quarter to the right']];
       if (art.model) buttons.unshift(['view', 'Other side', 'Show it from the next side']);
       if (art.removable) buttons.push(art.kept ? ['keep', 'Remove background', 'Take out its plain background'] : ['keep', 'Keep background', 'Show it with its background']);
+      if (art.own) buttons.push(art.plain ? ['plain', 'Own colours', 'Show it in its own colours'] : ['plain', "Deck's colour", "Show it in the deck's colour, without its own"]);
       for (const [what, label, tip] of buttons) {
         const button = element('button', row, label);
         button.type = 'button';
@@ -4282,6 +5362,21 @@ function drawArtStatus(results) {
     return item;
   }));
 }
+/**
+ * A line that shows each step of a drawing, and lets a screen reader say one now and then only: the
+ * share changes a few times a second. Without a `file` it is for all. Gives the function that changes it.
+ */
+function modelStepLine(item, file) {
+  const line = element('small', item);
+  const seen = element('span', line);
+  seen.setAttribute('aria-hidden', 'true');
+  const change = nowAndThen(seen, element('span', line));
+  const show = file
+    ? ({ text }) => change(`${text.charAt(0).toUpperCase()}${text.slice(1)}`)
+    : (model) => change(`${model.file}: ${model.text}`);
+  modelStepLines.set(file, show);
+  return show;
+}
 // While art loads, the list says so and its buttons wait, so a click never looks lost.
 let artLoading = Promise.resolve();
 function reloadArt() {
@@ -4290,6 +5385,8 @@ function reloadArt() {
   const waiting = document.createElement('li');
   waiting.textContent = 'Loading art…';
   $('art-status').replaceChildren(waiting);
+  modelStepLines.clear();
+  modelStepLine(waiting, null);
   artLoading = artLoading.then(loadUserArt).then((results) => results, (error) => {
     console.warn('art not loaded:', error);
     return [{ file: 'art folder', used: false, note: String(error) }];
@@ -4301,6 +5398,13 @@ function reloadArt() {
 }
 // A ship picture loads when the player gets in a matching ship: show its new state.
 onArtChange = () => drawArtStatus(artResults);
+onModelStep = (model) => {
+  // Its first step comes after the list was drawn, so its line is not there yet.
+  if (artBusy) modelStepLines.get(null)?.(model);
+  else if (modelStepLines.has(model.file)) modelStepLines.get(model.file)(model);
+  else if (!model.failed) drawArtStatus(artResults);
+  drawShipModel();
+};
 reloadArt();
 $('art-reload').addEventListener('click', reloadArt);
 // Turn all: a quarter to the right for every picture in use, on top of each one's own turn, for when

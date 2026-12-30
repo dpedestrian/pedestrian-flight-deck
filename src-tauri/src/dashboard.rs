@@ -12,6 +12,9 @@ use serde::Serialize;
 
 /// The game reports a radar altitude this large when there is no ground below.
 const NO_RADAR_ALTITUDE_M: f32 = 1_000_000.0;
+/// The game measures from its map of the ground. Where a ship stands far below that, it reports heights such as
+/// -385 m, which say nothing about the ground below the ship.
+const BELOW_THE_MAP_M: f32 = -5.0;
 /// Below this air density, in kg/m³, the ship counts as in space. The SDK gives no limit; ours.
 const SPACE_DENSITY: f32 = 0.0001;
 /// Below this height over the ground, in metres, the ship counts as low. The SDK gives no limit; ours.
@@ -523,7 +526,7 @@ fn ship(vehicle: &VehicleState) -> Ship {
         altitude_m: instruments.and_then(|i| i.altitude),
         radar_altitude_m: instruments
             .map(|i| i.radar_altitude)
-            .filter(|altitude| altitude.abs() < NO_RADAR_ALTITUDE_M), // Also drops NaN.
+            .filter(|altitude| (BELOW_THE_MAP_M..NO_RADAR_ALTITUDE_M).contains(altitude)), // Also drops NaN.
         vertical_speed_ms: instruments.map(|i| i.vertical_speed_indicator),
         g_force: g_meter.map(|g| g.current),
         g_peak: g_meter.map(|g| g.max),
@@ -556,7 +559,7 @@ fn phase(landed: Option<bool>, instruments: &VehicleFlightInstruments) -> &'stat
         "Landed"
     } else if instruments.atmospheric_density < SPACE_DENSITY {
         "Space"
-    } else if instruments.radar_altitude.abs() < LOW_ALTITUDE_M {
+    } else if (BELOW_THE_MAP_M..LOW_ALTITUDE_M).contains(&instruments.radar_altitude) {
         "Low altitude"
     } else {
         "Atmosphere"
@@ -910,5 +913,15 @@ mod tests {
         assert_eq!(ship.radar_altitude_m, None);
         assert_eq!(ship.gear, Some("Up"));
         assert_eq!(ship.master_mode, Some("NAV"));
+    }
+
+    #[test]
+    fn radar_altitude_below_the_map_is_none() {
+        for (radar, shown) in [(-385.0, None), (-5.1, None), (-0.3, Some(-0.3)), (12.0, Some(12.0))] {
+            let mut flight = frame(Scene::Flight, 0.0);
+            let state = flight.vehicle.as_mut().unwrap().state.as_mut().unwrap();
+            state.flight.as_mut().unwrap().instruments.as_mut().unwrap().radar_altitude = radar;
+            assert_eq!(DashboardFrame::new(&flight, "MOCK").ship.unwrap().radar_altitude_m, shown);
+        }
     }
 }

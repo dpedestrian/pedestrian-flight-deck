@@ -5,7 +5,7 @@
 //
 // The player's own art (Settings > Art, read by user_art.rs) goes through the same cleaning, on top:
 // any of their files that can't be used keeps the deck's own picture or background. They can also
-// use PNG, JPG or WebP images and 3D models (drawn once by models.js), and pictures for one ship each.
+// use PNG, JPG or WebP images and 3D models (drawn once, see models.js), and pictures for one ship each.
 const PICTURE_FILES = {
   onfoot: [FIGURES, 'OnFoot'],
   eva: [FIGURES, 'Eva'],
@@ -185,6 +185,19 @@ let artGeneration = 0; // a new art load makes ship loads still running from the
 /** Called after a ship picture loads, so Settings > Art can show its new state. */
 let onArtChange = null;
 
+// Models being drawn now, for Settings > Art and the ship view: where the picture will appear (a name
+// from PICTURE_FILES, or "class|name" of a ship) -> { file, text, since, at, failed }. A model whose
+// finished picture is kept never gets here. One that failed stays until the art loads again.
+const modelsUnderWay = new Map();
+/** Called with one of those at each step of a drawing, a few times a second at most, and when it fails. */
+let onModelStep = null;
+/** What to say in the ship view about the picture that would show there, or null. */
+function shipModelUnderWay(className, name, kind) {
+  const names = `${className}|${name}`;
+  if (shipChosen.get(names)) return null;
+  return modelsUnderWay.get(names) ?? modelsUnderWay.get(VEHICLES[kind] ? kind : 'spaceship') ?? null;
+}
+
 /** The ship's name with the class name's short maker code for its maker, as ship sites write it:
  *  "ANVL F8C Lightning" for ANVL_Lightning_F8C, "Anvil F8C Lightning". */
 function codedName(className, name) {
@@ -221,10 +234,14 @@ async function loadShipPicture(names, keys, generation) {
     for (const line of lines) {
       if (!fileLoaded.has(line.file)) {
         try {
-          const { markup, note, removable, kept } = await pictureFrom(line);
+          if (line.model) {
+            line.note = 'being drawn from above. A large model takes a few seconds the first time.';
+            onArtChange?.();
+          }
+          const { markup, ...shown } = await pictureFrom(line, names);
           if (generation !== artGeneration) return;
           fileLoaded.set(line.file, markup);
-          Object.assign(line, { used: true, waiting: false, note, removable: Boolean(removable), kept: Boolean(kept) });
+          Object.assign(line, { used: true, waiting: false, ...shown });
           for (const other of lines) {
             if (other !== line && other.waiting) Object.assign(other, { waiting: false, note: `${line.file} is used for this picture instead. Keep one file for each picture.` });
           }
@@ -244,12 +261,12 @@ async function loadShipPicture(names, keys, generation) {
 }
 
 // How each picture is shown, by file, as the player set it in Settings > Art: `turn` in quarter
-// turns to the right, a model's `view` (which side it is seen from), and `keep` to keep an image's
-// plain background.
+// turns to the right, a model's `view` (which side it is seen from), `plain` to show a model in the
+// deck's colour and not its own, and `keep` to keep an image's plain background.
 const PICTURE_SIDES_KEY = 'art-picture-sides';
 const pictureSides = () => {
   try {
-    return JSON.parse(localStorage.getItem(PICTURE_SIDES_KEY)) ?? {};
+    return Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem(PICTURE_SIDES_KEY)) ?? {}).filter(([, side]) => side && typeof side === 'object'));
   } catch {
     return {};
   }
@@ -261,21 +278,22 @@ function pictureSide(file, model) {
     view: Number.isInteger(saved.view) ? saved.view % MODEL_VIEWS.length : fallback.view,
     turn: Number.isInteger(saved.turn) ? saved.turn % 4 : fallback.turn,
     keep: saved.keep === true,
+    plain: saved.plain === true,
   };
 }
-/** `view` shows a model from its next side, `turn` turns a picture a quarter, `keep` switches background removal. */
+/** `view` shows a model from its next side, `turn` turns a picture a quarter, `keep` switches background removal, `plain` a model's own colours. */
 function changePictureSide(file, model, what) {
   const side = pictureSide(file, model);
   if (what === 'view') side.view = (side.view + 1) % MODEL_VIEWS.length;
   else if (what === 'turn') side.turn = (side.turn + 1) % 4;
-  else side.keep = !side.keep;
+  else side[what] = !side[what];
   store(PICTURE_SIDES_KEY, JSON.stringify({ ...pictureSides(), [file.toLowerCase()]: side })); // store() is app.js's.
 }
-/** Puts every picture back the way it came in: no turns, and each model seen from its first side. Background choices stay. */
+/** Puts every picture back the way it came in: no turns, and each model seen from its first side. Choices of background and colours stay. */
 function resetPictureTurns() {
   const sides = Object.fromEntries(Object.entries(pictureSides())
-    .filter(([, side]) => side.keep === true)
-    .map(([file]) => [file, { keep: true }]));
+    .map(([file, side]) => [file, Object.fromEntries(['keep', 'plain'].filter((what) => side[what] === true).map((what) => [what, true]))])
+    .filter(([, side]) => Object.keys(side).length));
   store(PICTURE_SIDES_KEY, JSON.stringify(sides));
 }
 /** Drawing markup turned a quarter to the right `turn` times, about the picture's centre. */
@@ -400,10 +418,26 @@ function dataUrl(bytes, type) {
   });
 }
 
-/** A picture file read and made ready, `{ markup, note, removable, kept }`. Throws an Error for the player. */
-async function pictureFrom(art) {
+/**
+ * A picture file read and made ready, `{ markup, note }`, and what Settings > Art can offer for it:
+ * `removable` and `kept` for a plain background, `own` and `plain` for a model with colours of its own.
+ * `place` is where it will appear, see modelsUnderWay. Throws an Error for the player.
+ */
+async function pictureFrom(art, place) {
   const side = pictureSide(art.file, art.model);
-  const bytes = await window.__TAURI__.core.invoke('read_art_file', { file: art.file });
+  const read = () => window.__TAURI__.core.invoke('read_art_file', { file: art.file });
+  if (art.model) {
+    const drawn = await drawnWithSteps(art, side, read, place);
+    const colours = [drawn.own && (drawn.plain ? "in the deck's colour" : 'own colours'),
+      drawn.missing && `${drawn.missing} of ${drawn.textures} textures can't be read`].filter(Boolean).map((words) => `, ${words}`).join('');
+    return {
+      markup: imagePicture(drawn.url),
+      note: `model, ${drawn.triangles.toLocaleString('en')} triangles${colours}, seen from ${MODEL_VIEWS[side.view]}${turnNote(side.turn)}`,
+      own: drawn.own,
+      plain: side.plain,
+    };
+  }
+  const bytes = await read();
   if (art.format === 'svg') {
     const markup = cleanPicture(new TextDecoder().decode(bytes));
     return { markup: turned(markup, side.turn), note: `drawing, ${cleanPicture.count} shapes${turnNote(side.turn)}` };
@@ -420,21 +454,32 @@ async function pictureFrom(art) {
       kept: side.keep,
     };
   }
-  if (art.model) {
-    await new Promise((done) => setTimeout(done)); // let the window draw before the work
-    const drawn = drawModel(bytes, art.model, side);
-    return {
-      markup: imagePicture(drawn.url),
-      note: `model, ${drawn.triangles.toLocaleString('en')} triangles, seen from ${drawn.view}${turnNote(side.turn)}`,
-    };
-  }
   throw new Error('nothing to show in this file');
+}
+
+/** modelPicture(), with its steps in modelsUnderWay meanwhile. */
+async function drawnWithSteps(art, side, read, place) {
+  const generation = artGeneration;
+  const since = performance.now();
+  const say = (text, failed = false) => {
+    if (generation !== artGeneration) return;
+    modelsUnderWay.set(place, { file: art.file, text, since, at: performance.now(), failed });
+    onModelStep?.(modelsUnderWay.get(place));
+  };
+  try {
+    const drawn = await modelPicture(art, side, read, (step) => say(modelProgressText(step)));
+    if (generation === artGeneration) modelsUnderWay.delete(place);
+    return drawn;
+  } catch (error) {
+    say('could not be drawn', true); // Settings > Art gives the reason.
+    throw error;
+  }
 }
 
 /**
  * Loads the player's art, keeping the deck's own for anything that fails. For each picture the
  * files come in the order to try them (user_art.rs), and the first that works is used.
- * Returns one line for each file: `{ file, used, waiting, note, picture, model, removable, kept }`.
+ * Returns one line for each file: `{ file, used, waiting, note, picture, model }` and what pictureFrom adds.
  * A ship file's line stays `waiting` until a matching ship loads it, then changes in place.
  */
 async function loadUserArt() {
@@ -444,15 +489,18 @@ async function loadUserArt() {
   tintedScenes.clear();
   drawScenes();
   artGeneration += 1;
+  dropModels();
   SHIP_FILES.clear();
   shipChosen.clear();
   fileLoaded.clear();
+  modelsUnderWay.clear();
   let files;
   try {
     files = await window.__TAURI__.core.invoke('read_user_art');
   } catch (error) {
     return [{ file: 'art folder', used: false, note: `could not be read: ${error}` }];
   }
+  forgetModels((files ?? []).filter((art) => art.model).map((art) => art.file));
   const results = [];
   const used = new Map(); // picture -> the file used for it
   for (const art of files) {
@@ -472,11 +520,12 @@ async function loadUserArt() {
         continue;
       }
       try {
-        const { markup, note, removable, kept } = await pictureFrom(art);
+        const { markup, note, ...shown } = await pictureFrom(art, art.name);
         const [set, key] = PICTURE_FILES[art.name];
         set[key] = markup;
         used.set(picture, art.file);
-        result(true, note, { ...extra, removable: Boolean(removable), kept: Boolean(kept) });
+        modelsUnderWay.delete(art.name); // one that failed before it, if there was one
+        result(true, note, { ...extra, ...shown });
       } catch (error) {
         result(false, `${error.message ?? error}.`, extra);
       }

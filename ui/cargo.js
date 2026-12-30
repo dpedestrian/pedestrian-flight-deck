@@ -8,15 +8,16 @@
 // - A contract's largest box, by its size and rank (Star Citizen Wiki, Hauling): Extra Small 1,
 //   Small 4, Medium 8 (16 from Experienced rank), Large 32. Read from the contract's title.
 // - How a contract splits its SCU into boxes is not documented anywhere. Largest allowed box
-//   first, then smaller ones, matches what has been seen in the game (10 SCU, 8 SCU limit: 1x8 and 1x2).
+//   first, then smaller ones, matches what has been seen in the game (10 SCU, 8 SCU limit: 1x8 and 1x2;
+//   120 SCU, 32 SCU limit: 3x32 and 1x24).
 //   Each drop-off is its own load. Treat the result as an estimate.
 // - Ship grids come from FleetYards.net (opt-in): each hold's size in cells and its largest box
 //   (maxContainerSize). Its "limits" field is not used: it disagrees with maxContainerSize and with
 //   the game (it gives the Cutlass grid a 2 SCU maximum and the Hull C a 32 SCU minimum). The fit packs boxes upright, turned either way on the floor, largest first,
 //   lowest layer first. A good packing, not the best possible: the game may fit more.
 
-/** Sizes a contract's SCU is split into, largest first. The 24 SCU box is not used by contracts. */
-const BOX_SIZES = [32, 16, 8, 4, 2, 1];
+/** Sizes a contract's SCU is split into, largest first. */
+const BOX_SIZES = [32, 24, 16, 8, 4, 2, 1];
 /** Box size in cells: length, width, height. */
 const BOX_CELLS = { 1: [1, 1, 1], 2: [2, 1, 1], 4: [2, 2, 1], 8: [2, 2, 2], 16: [4, 2, 2], 24: [6, 2, 2], 32: [8, 2, 2] };
 

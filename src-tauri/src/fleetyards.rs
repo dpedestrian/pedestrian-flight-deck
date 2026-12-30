@@ -23,6 +23,24 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: u64 = 8 << 20;
 /// Name searches to try when the class name does not give the ship's id straight away.
 const MAX_SEARCHES: usize = 3;
+/// Requests for one ship, besides the id list: guessed ids and name searches together.
+const MAX_REQUESTS: usize = 4;
+
+/// Ships whose class name in the game is not FleetYards' `scIdentifier`, though it is the same ship
+/// (checked by hand, December 2026): class name, FleetYards' identifier. The MPUV is not one of them:
+/// "argo-mpuv" there is the MPUV-1T, a class of its own in the game, and not the MPUV Cargo, "ARGO_MPUV".
+const KNOWN_IDS: [(&str, &str); 1] = [("aegs_idris_m", "aegs_idris_m_pu")];
+
+/// Endings of class names that mark a version of a ship with the same cargo grids: rewards, special
+/// paints and editions. "drak_cutlass_black_exec_stealth" is a Cutlass Black. FleetYards has few of
+/// them. Checked against the wiki's SCU for all of them (December 2026). This is the only list: the window gets
+/// the result as `base`. Never match by the start of a name instead: a Golem OX is not a Golem.
+const VERSION_ENDINGS: [&str; 9] =
+    ["btala", "civilian", "pirate", "expedition", "emerald", "stealth", "military", "shipshowdown", "plat"];
+/// These are followed by a year: "_citizencon2018", "_bis2950".
+const DATED_ENDINGS: [&str; 2] = ["citizencon", "bis"];
+/// These come before one more word: "_collector_indust", "_exec_military".
+const VERSION_MARKS: [&str; 2] = ["collector", "exec"];
 
 /// A ship's cargo grids, as the window gets them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -38,6 +56,10 @@ pub struct ShipCargo {
     /// The ends of the ship with a ramp or cargo door, "front" and "rear", as far as the names of its
     /// doors tell. Many are just "ramp".
     pub ramps: Vec<&'static str>,
+    /// For a version of a ship, the class name of the ship it is a version of, in lower case.
+    pub base: Option<String>,
+    /// That ship's name, if all of this is its data because FleetYards does not have the version.
+    pub grids_of: Option<String>,
 }
 
 /// One cargo grid. Its size is in 1.25 m cells: `x` and `y` across the floor, `z` up.
@@ -160,7 +182,34 @@ fn ramps(doors: &[Door]) -> Vec<&'static str> {
     ["front", "rear"].into_iter().filter(|end| at(end)).collect()
 }
 
-fn ship_cargo(model: Model) -> ShipCargo {
+/// The class name of the ship this is a version of, or none if it has no known ending. Lower case.
+fn base_class(class: &str) -> Option<&str> {
+    let (rest, last) = class.rsplit_once('_')?;
+    let base = match rest.rsplit_once('_') {
+        Some((base, mark)) if VERSION_MARKS.contains(&mark) => base,
+        _ => {
+            let word = last.trim_end_matches(|c: char| c.is_ascii_digit());
+            let dated = word.len() < last.len() && DATED_ENDINGS.contains(&word);
+            if !dated && !VERSION_ENDINGS.contains(&last) {
+                return None;
+            }
+            rest
+        }
+    };
+    base.contains('_').then_some(base) // A maker's name alone is not a ship.
+}
+
+/// Whether FleetYards' identifier is that of the ship with this class name (lower case).
+fn same_ship(model: &Model, class: &str) -> bool {
+    model.sc_identifier.as_deref().is_some_and(|id| {
+        let id = id.to_ascii_lowercase();
+        id == class || KNOWN_IDS.contains(&(class, id.as_str()))
+    })
+}
+
+fn ship_cargo(model: Model, wanted: &str) -> ShipCargo {
+    let base = base_class(wanted);
+    let grids_of = base.filter(|b| !same_ship(&model, wanted) && same_ship(&model, b)).map(|_| model.name.clone());
     let holds: Vec<Hold> = model
         .cargo_holds
         .iter()
@@ -181,7 +230,16 @@ fn ship_cargo(model: Model) -> ShipCargo {
         Some("extra_large") => Some("XL"),
         _ => None,
     };
-    ShipCargo { name: model.name, slug: model.slug, scu: holds.iter().map(|h| h.scu).sum(), holds, dock, ramps: ramps(&model.metrics.hull_doors) }
+    ShipCargo {
+        name: model.name,
+        slug: model.slug,
+        scu: holds.iter().map(|h| h.scu).sum(),
+        holds,
+        dock,
+        ramps: ramps(&model.metrics.hull_doors),
+        base: base.map(str::to_owned),
+        grids_of,
+    }
 }
 
 /// FleetYards' usual id for a class name: "DRAK_Cutlass_Black" is "drak-cutlass-black". Some
@@ -192,12 +250,14 @@ fn guessed_slug(class_name: &str) -> String {
 
 /// Words of the ship's display name worth searching for, longest first, without the maker's
 /// name: "Crusader C2 Hercules Starlifter" by "Crusader Industries" gives Starlifter, Hercules, C2.
+/// Signs and letters with accents part a word, as FleetYards may write them differently: "San'tok.yāi"
+/// gives San and tok.
 fn search_words(display_name: &str, manufacturer: &str) -> Vec<String> {
     let maker: Vec<String> = manufacturer.split_whitespace().map(str::to_ascii_lowercase).collect();
     let mut words: Vec<String> = display_name
-        .split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>())
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .filter(|w| w.len() >= 2 && !maker.contains(&w.to_ascii_lowercase()))
+        .map(str::to_owned)
         .collect();
     words.sort_by_key(|w| std::cmp::Reverse(w.len())); // Stable: words of one length keep their order.
     words.truncate(MAX_SEARCHES);
@@ -228,17 +288,53 @@ fn slugs(agent: &ureq::Agent) -> Result<Vec<String>, String> {
 /// identifier can differ, as "rsi_aurora_gs_mr" for the Aurora MR) the only one whose name ends the
 /// game's display name: "Aurora Mk I MR" for "RSI Aurora Mk I MR".
 fn pick(items: Vec<Model>, wanted: &str, display_name: &str) -> Option<Model> {
-    let display = format!(" {}", display_name.trim().to_ascii_lowercase());
+    let display = format!(" {}", display_name.trim().to_lowercase());
     let mut by_name = Vec::new();
     for model in items {
-        if model.sc_identifier.as_deref() == Some(wanted) {
+        if same_ship(&model, wanted) {
             return Some(model);
         }
-        if display.ends_with(&format!(" {}", model.name.trim().to_ascii_lowercase())) {
+        if display.ends_with(&format!(" {}", model.name.trim().to_lowercase())) {
             by_name.push(model);
         }
     }
     (by_name.len() == 1).then(|| by_name.remove(0))
+}
+
+/// Finds the ship: by the id its class name gives, then by the id of the ship it is a version of, then by
+/// name searches. `get` fetches a path below the API. A ship found by its id must also have the game's
+/// class name, so that a wrong one is never taken.
+fn find(
+    class_name: &str,
+    display_name: &str,
+    manufacturer: &str,
+    ids: &[String],
+    get: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+) -> Result<ShipCargo, String> {
+    let wanted = class_name.to_ascii_lowercase();
+    let base = base_class(&wanted);
+    let mut asked = 0;
+    for class in [Some(wanted.as_str()), base].into_iter().flatten() {
+        let guess = guessed_slug(class);
+        if ids.contains(&guess) {
+            asked += 1;
+            let model: Model = serde_json::from_slice(&get(&format!("/{guess}"))?).map_err(|e| e.to_string())?;
+            if same_ship(&model, class) {
+                return Ok(ship_cargo(model, &wanted));
+            }
+        }
+    }
+    // The version itself goes before the ship it is a version of, whichever search gives it.
+    let mut of_base = None;
+    for word in search_words(display_name, manufacturer).iter().take(MAX_REQUESTS - asked) {
+        let page: Page = serde_json::from_slice(&get(&format!("?q%5BnameCont%5D={word}&perPage=10"))?).map_err(|e| e.to_string())?;
+        let (bases, others): (Vec<Model>, Vec<Model>) = page.items.into_iter().partition(|m| base.is_some_and(|b| same_ship(m, b)));
+        if let Some(model) = pick(others, &wanted, display_name) {
+            return Ok(ship_cargo(model, &wanted));
+        }
+        of_base = of_base.or(bases.into_iter().next());
+    }
+    of_base.map(|model| ship_cargo(model, &wanted)).ok_or_else(|| format!("FleetYards.net has no ship for {display_name}"))
 }
 
 /// The cargo grids of the ship with this class name. Blocking: run it off the async runtime.
@@ -247,20 +343,8 @@ pub fn lookup(class_name: &str, display_name: &str, manufacturer: &str) -> Resul
         return Err("Not a ship's class name".into());
     }
     let agent = web::agent(TIMEOUT);
-    let wanted = class_name.to_ascii_lowercase();
-    let guess = guessed_slug(class_name);
-    if slugs(&agent)?.contains(&guess) {
-        let model: Model = serde_json::from_slice(&get(&agent, &format!("{API}/{guess}"))?).map_err(|e| e.to_string())?;
-        return Ok(ship_cargo(model));
-    }
-    for word in search_words(display_name, manufacturer) {
-        let page: Page = serde_json::from_slice(&get(&agent, &format!("{API}?q%5BnameCont%5D={word}&perPage=10"))?)
-            .map_err(|e| e.to_string())?;
-        if let Some(model) = pick(page.items, &wanted, display_name) {
-            return Ok(ship_cargo(model));
-        }
-    }
-    Err(format!("FleetYards.net has no ship for {display_name}"))
+    let ids = slugs(&agent)?;
+    find(class_name, display_name, manufacturer, &ids, &mut |path| get(&agent, &format!("{API}{path}")))
 }
 
 #[cfg(test)]
@@ -276,7 +360,8 @@ mod tests {
                "maxContainerSize":{"size":16,"dimensions":{"x":5,"y":2.5,"z":2.5}},"name":"hardpoint_cargogrid_main",
                "position":[0,-2,4.5],"orientation":[0,-1,0,0]},
               {"limits":{"min":{"capacity":32}},"capacity":6,"dimensions":{"x":1.25,"y":3.75,"z":2.5},"maxContainerSize":{"size":2}}]}"#;
-        let ship = ship_cargo(serde_json::from_str(json).unwrap());
+        let ship = ship_cargo(serde_json::from_str(json).unwrap(), "drak_cutlass_black");
+        assert_eq!((ship.base.as_deref(), ship.grids_of.as_deref()), (None, None));
         assert_eq!(ship.slug, "drak-cutlass-black");
         assert_eq!(ship.scu, 46.0);
         assert_eq!(ship.dock, Some("S"));
@@ -306,6 +391,114 @@ mod tests {
         assert_eq!(hold_place(at, None), None);
     }
 
+    #[test]
+    fn knows_versions_by_their_ending_only() {
+        for (class, base) in [
+            ("drak_cutlass_black_exec_stealth", "drak_cutlass_black"),
+            ("argo_raft_collector_indust", "argo_raft"),
+            ("drak_golem_ox_collector_indust", "drak_golem_ox"),
+            ("anvl_carrack_expedition", "anvl_carrack"),
+            ("rsi_constellation_taurus_gs_military", "rsi_constellation_taurus_gs"),
+            ("cnou_mustang_alpha_citizencon2018", "cnou_mustang_alpha"),
+            ("aegs_eclipse_bis2950", "aegs_eclipse"),
+            ("argo_mole_btala", "argo_mole"),
+        ] {
+            assert_eq!(base_class(class), Some(base), "{class}");
+        }
+        for class in ["drak_golem_ox", "drak_ironclad_assault", "rsi_zeus_cl", "misc_starfarer_gemini", "rsi_galaxy_temp_cargo", "aegs_military",
+            "aegs_ship_bis", "aegs_ship_stealth2", "collector_x", "raft", ""] {
+            assert_eq!(base_class(class), None, "{class}");
+        }
+    }
+
+    /// Runs `find` on a made-up FleetYards of (id in its address, name, scIdentifier). Gives the answer and what was asked.
+    fn find_in(ships: &[(&str, &str, &str)], class: &str, display: &str, maker: &str) -> (Result<ShipCargo, String>, Vec<String>) {
+        let json = |(slug, name, id): &(&str, &str, &str)| {
+            serde_json::json!({ "slug": slug, "name": name, "scIdentifier": id,
+                "cargoHolds": [{ "capacity": 2, "dimensions": { "x": 1.25, "y": 2.5, "z": 1.25 } }] })
+        };
+        let ids: Vec<String> = ships.iter().map(|s| s.0.to_owned()).collect();
+        let mut asked = Vec::new();
+        let found = find(class, display, maker, &ids, &mut |path| {
+            asked.push(path.to_owned());
+            let answer = match path.strip_prefix('/') {
+                Some(slug) => json(ships.iter().find(|s| s.0 == slug).ok_or("not found (404)")?),
+                None => {
+                    let word = path.trim_start_matches("?q%5BnameCont%5D=").trim_end_matches("&perPage=10").to_lowercase();
+                    serde_json::json!({ "items": ships.iter().filter(|s| s.1.to_lowercase().contains(&word)).map(json).collect::<Vec<_>>() })
+                }
+            };
+            Ok(answer.to_string().into_bytes())
+        });
+        (found, asked)
+    }
+
+    #[test]
+    fn never_takes_a_ship_with_another_class_name() {
+        // The id fits, the ship does not: the searches go on, and here find nothing.
+        let (found, asked) = find_in(&[("drak-thing", "Other", "drak_other")], "DRAK_Thing", "Drake Thing One Two", "Drake Interplanetary");
+        assert!(found.is_err());
+        assert_eq!(asked.len(), 4);
+        // The MPUV-1T has the id that the MPUV Cargo's class name gives.
+        let ships = [("aegs-idris-m", "Idris-M", "aegs_idris_m_pu"), ("argo-mpuv", "MPUV", "argo_mpuv_1t")];
+        assert!(find_in(&ships, "ARGO_MPUV", "Argo MPUV Cargo", "Argo Astronautics").0.is_err());
+        assert_eq!(find_in(&ships, "ARGO_MPUV_1T", "Argo MPUV", "Argo Astronautics").0.unwrap().slug, "argo-mpuv");
+        // The known difference.
+        assert_eq!(find_in(&ships, "AEGS_Idris_M", "Aegis Idris-M", "Aegis Dynamics").0.unwrap().slug, "aegs-idris-m");
+    }
+
+    #[test]
+    fn gives_versions_the_base_ships_grids_and_says_so() {
+        let ships = [
+            ("drak-cutlass-black", "Cutlass Black", "drak_cutlass_black"),
+            ("crus-a2-hercules", "A2 Hercules", "crus_starlifter_a2"),
+            ("drak-golem", "Golem", "drak_golem"),
+            ("aegs-idris-m", "Idris-M", "aegs_idris_m_pu"),
+        ];
+        let (found, asked) = find_in(&ships, "DRAK_Cutlass_Black_Exec_Stealth", "Cutlass Black PYAM Exec", "Drake Interplanetary");
+        let ship = found.unwrap();
+        assert_eq!((ship.grids_of.as_deref(), ship.base.as_deref()), (Some("Cutlass Black"), Some("drak_cutlass_black")));
+        assert_eq!(asked, ["/drak-cutlass-black"]);
+        // The base ship's id differs from its class name: found by a search.
+        let (found, asked) = find_in(&ships, "CRUS_Starlifter_A2_Collector_Military", "Crusader A2 Hercules Starlifter Wikelo War Special", "Crusader Industries");
+        assert_eq!(found.unwrap().grids_of.as_deref(), Some("A2 Hercules"));
+        assert!(asked.len() <= MAX_SEARCHES);
+        // Through a known difference.
+        assert_eq!(find_in(&ships, "AEGS_Idris_M_Collector_Military", "x", "").0.unwrap().grids_of.as_deref(), Some("Idris-M"));
+        // Not a version: a Golem OX that FleetYards does not have yet is not a Golem.
+        assert!(find_in(&ships, "DRAK_Golem_OX", "Drake Golem OX", "Drake Interplanetary").0.is_err());
+        // The base ship is not there either.
+        assert!(find_in(&ships, "ARGO_RAFT_Collector_Indust", "ARGO RAFT Wikelo Work Special", "Argo Astronautics").0.is_err());
+    }
+
+    #[test]
+    fn takes_the_version_itself_if_fleetyards_has_it() {
+        // By its own id, and by a search that also gives the base ship.
+        let ships = [("anvl-carrack", "Carrack", "anvl_carrack"), ("anvl-carrack-expedition", "Carrack Expedition", "anvl_carrack_expedition")];
+        let ship = find_in(&ships, "ANVL_Carrack_Expedition", "Anvil Carrack Expedition", "Anvil Aerospace").0.unwrap();
+        assert_eq!((ship.slug.as_str(), ship.base.as_deref(), ship.grids_of), ("anvl-carrack-expedition", Some("anvl_carrack"), None));
+        let ships = [("rsi-ursa", "Ursa", "rsi_ursa_rover"), ("rsi-ursa-fortuna", "Ursa Fortuna", "rsi_ursa_rover_emerald")];
+        let ship = find_in(&ships, "RSI_Ursa_Rover_Emerald", "RSI Ursa Fortuna", "Roberts Space Industries").0.unwrap();
+        assert_eq!((ship.slug.as_str(), ship.grids_of), ("rsi-ursa-fortuna", None));
+    }
+
+    #[test]
+    fn asks_at_most_four_times_for_a_ship() {
+        // Both guessed ids give the wrong ship.
+        let ships = [("argo-raft", "A", "x"), ("argo-raft-collector-indust", "B", "y")];
+        let (found, asked) = find_in(&ships, "ARGO_RAFT_Collector_Indust", "One Two Three Four", "");
+        assert!(found.is_err());
+        assert_eq!(asked.len(), MAX_REQUESTS);
+    }
+
+    #[test]
+    fn finds_names_with_accents() {
+        let ships = [("xnaa-san-tok-yai", "San'tok.yāi", "xnaa_santokyai")];
+        assert_eq!(search_words("Aopoa San'tok.yāi", "Aopoa"), ["San", "tok"]);
+        assert_eq!(find_in(&ships, "XNAA_SanTokYai", "Aopoa San'tok.yāi", "Aopoa").0.unwrap().slug, "xnaa-san-tok-yai");
+        assert_eq!(find_in(&ships, "XNAA_SanTokYai", "Aopoa San'tok.yai", "Aopoa").0.unwrap().slug, "xnaa-san-tok-yai");
+    }
+
     /// Calls FleetYards.net: run by hand with `cargo test -- --ignored live_lookup`.
     #[test]
     #[ignore = "calls FleetYards.net"]
@@ -323,6 +516,12 @@ mod tests {
         let aurora = lookup("RSI_Aurora_MR", "RSI Aurora Mk I MR", "Roberts Space Industries").unwrap();
         assert_eq!(aurora.slug, "rsi-aurora-mk-i-mr");
         assert!(lookup("XXXX_Not_A_Ship", "Nothing", "").is_err());
+        let exec = lookup("DRAK_Cutlass_Black_Exec_Stealth", "Cutlass Black PYAM Exec", "Drake Interplanetary").unwrap();
+        assert_eq!((exec.grids_of.as_deref(), exec.scu), (Some("Cutlass Black"), 46.0));
+        let a2 = lookup("CRUS_Starlifter_A2_Collector_Military", "Crusader A2 Hercules Starlifter Wikelo War Special", "Crusader Industries").unwrap();
+        assert_eq!((a2.slug.as_str(), a2.scu), ("crus-a2-hercules", 216.0));
+        assert_eq!(lookup("XNAA_SanTokYai", "Aopoa San'tok.yāi", "Aopoa").unwrap().slug, "xnaa-san-tok-yai");
+        assert_eq!(lookup("AEGS_Idris_M", "Aegis Idris-M", "Aegis Dynamics").unwrap().slug, "aegs-idris-m");
     }
 
     #[test]

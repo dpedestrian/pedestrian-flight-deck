@@ -175,6 +175,8 @@
         <p class="hull" id="hull"><span>Hull</span> <output>—</output></p>
         <ul id="alerts" aria-label="Alerts"></ul>
         <svg id="shield-map" class="picture" viewBox="-200 -160 400 320" role="img" aria-label="Ship, no shield readings"></svg>
+        <!-- While the player's own model of the ship is being drawn: seen, and said by a screen reader now and then. -->
+        <p id="ship-model"><span aria-hidden="true"></span><span class="visually-hidden" role="status"></span></p>
         <div class="gear" id="gear">
           <svg viewBox="0 0 48 32" aria-hidden="true">
             <path class="body" d="M3 11h42l-7-7H10z"/>
@@ -401,6 +403,8 @@
   <script src="contracts.js"></script>
   <script src="route.js"></script>
   <script src="loadmaster.js"></script>
+  <script src="ships.js"></script>
+  <script src="hold3d.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

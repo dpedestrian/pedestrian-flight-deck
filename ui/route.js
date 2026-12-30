@@ -57,13 +57,18 @@ const SEARCH_STEPS = 20_000;
  * - `metres[a][b]`: the distances between places, which are numbers from 0. `start`: a place, or null to
  *   begin at whichever is best.
  * - `capacity`: SCU, or null if not known.
+ * - `alone`: a contract whose cargo is never on board together with another's, or null.
+ * - `after`: [contract, pickup, contract, drop], for pickups that must wait until something is delivered.
+ * - `order`: [[contract, number, whether a pickup]] in the order to do them, to work out that route and not look
+ *   for another. It is not checked for room: `over` in the result says if it goes over the capacity.
  * A contract's cargo is all picked up before any is delivered: the game does not say what is at which
- * pickup. For the same reason its whole load counts from its first pickup on.
+ * pickup. For the same reason its whole load counts from its first pickup on, except where the player has
+ * said: a load's `gives` is the SCU of each pickup or null, and `onBoard` what is counted on board now.
  * Returns { metres, exact, held, stops: [{ at, leg, load: [[contract, pickup]], unload: [[contract, drop]],
  * held, aboard }] }, `aboard` being the contracts with cargo on board after it, or { error }: 'many' or
- * 'none' (no order keeps within the capacity). `exact` is false if there were too many orders to try all.
+ * 'none' (no order keeps within the capacity) or 'order' (`order` leaves some out). `exact` is false if there were too many orders to try all.
  */
-function planRoute({ loads, metres, start = null, capacity = null }) {
+function planRoute({ loads, metres, start = null, capacity = null, alone = null, after = [], order = null }) {
   const tasks = loads.flatMap((load, c) => [
     ...load.pickups.map((at, i) => ({ c, i, at, pickup: true })),
     ...load.drops.map((drop, i) => ({ c, i, at: drop.at, amount: drop.amount ?? 0, pickup: false })),
@@ -76,11 +81,22 @@ function planRoute({ loads, metres, start = null, capacity = null }) {
   const placeBits = new Map([...new Set(tasks.map((t) => t.at))].map((at) => [at, bits((t) => t.at === at)]));
   const begun = (c, mask) => loads[c].begun || (mask & pickupsOf[c]) !== 0;
   const aboard = (mask) => loads.map((_, c) => c).filter((c) => begun(c, mask) && (dropsOf[c] & ~mask) !== 0);
-  const heldOf = (c, mask) => tasks.reduce((left, t, i) => (t.c === c && !t.pickup && mask & (1 << i) ? left - t.amount : left), loads[c].total);
+  const gives = loads.map((l) => l.pickups.map((_, i) => l.gives?.[i] ?? null));
+  const onBoard = loads.map((l) => l.onBoard ?? (l.begun ? l.total : 0));
+  const rest = loads.map((l, c) => Math.max(0, l.total - onBoard[c] - gives[c].reduce((sum, n) => sum + (n ?? 0), 0)));
+  // The rest counts from the first pickup whose amount is not known.
+  const openOf = loads.map((_, c) => bits((t) => t.c === c && t.pickup && gives[c][t.i] === null));
+  const adds = (t, mask) => gives[t.c][t.i] ?? (mask & openOf[t.c] ? 0 : rest[t.c]);
+  const heldOf = (c, mask) => tasks.reduce((sum, t, i) => {
+    if (t.c !== c || !(mask & (1 << i))) return sum;
+    return t.pickup ? sum + (gives[c][t.i] ?? 0) : sum - t.amount;
+  }, onBoard[c] + (mask & openOf[c] ? rest[c] : 0));
   const held = (mask) => aboard(mask).reduce((sum, c) => sum + heldOf(c, mask), 0);
   const room = capacity === null || loads.reduce((sum, l) => sum + l.total, 0) <= capacity ? Infinity : capacity;
+  const apart = (t, mask) => alone === null || aboard(mask).every((c) => (c === alone) === (t.c === alone));
+  for (const t of tasks) t.waits = t.pickup ? bits((d) => !d.pickup && after.some(([c, i, c2, j]) => c === t.c && i === t.i && c2 === d.c && j === d.i)) : 0;
   const ready = (t, mask) => (t.pickup
-    ? room === Infinity || begun(t.c, mask) || held(mask) + loads[t.c].total <= room
+    ? (t.waits & ~mask) === 0 && (room === Infinity || adds(t, mask) === 0 || held(mask) + adds(t, mask) <= room) && apart(t, mask)
     : (pickupsOf[t.c] & ~mask) === 0);
 
   // At a place, whatever can only help is done at once: unloading, and loading that needs no more room.
@@ -90,7 +106,7 @@ function planRoute({ loads, metres, start = null, capacity = null }) {
       again = false;
       tasks.forEach((t, i) => {
         if (t.at !== at || now & (1 << i) || !ready(t, now)) return;
-        if (t.pickup && room !== Infinity && !begun(t.c, now)) return;
+        if (t.pickup && ((room !== Infinity && adds(t, now) > 0) || (alone !== null && !begun(t.c, now)))) return;
         now |= 1 << i;
         again = true;
       });
@@ -134,11 +150,22 @@ function planRoute({ loads, metres, start = null, capacity = null }) {
   // A quick good route first, then every order that could still beat it.
   let best = null;
   const finish = (state) => { if (state.mask === all && (!best || state.d < best.d - 1)) best = state; };
-  finish(first);
+  if (order) {
+    let state = { mask: 0, at: start, d: 0, from: null };
+    for (const [c, i, pickup] of order) {
+      const n = tasks.findIndex((t) => t.c === c && t.i === i && t.pickup === pickup);
+      if (n < 0) continue;
+      const { at } = tasks[n];
+      state = { mask: state.mask | (1 << n), at, d: state.d + (state.at === null ? 0 : metres[state.at][at]), from: state };
+    }
+    if (state.mask !== all) return { error: 'order' };
+    best = state;
+  } else finish(first);
   const reachedAt = new Map(); // Over all levels, so that no state flies to and fro without doing anything.
-  for (let level = [first]; level.length;) {
+  for (let level = order ? [] : [first]; level.length;) {
     const reached = new Map();
     for (const state of level) {
+      globalThis.breathe?.(); // See planner.js.
       for (const move of state.mask === all ? [] : moves(state)) {
         const key = keyOf(move);
         if (reachedAt.get(key) <= move.d) continue;
@@ -159,9 +186,10 @@ function planRoute({ loads, metres, start = null, capacity = null }) {
     if (seen.get(key) <= state.d) return;
     seen.set(key, state.d);
     steps += 1;
+    globalThis.breathe?.();
     for (const move of moves(state).sort((a, b) => a.d - b.d)) search({ ...move, from: state });
   };
-  search(first);
+  if (!order) search(first);
   if (!best) return { error: 'none' };
 
   const states = [];
@@ -182,12 +210,12 @@ function planRoute({ loads, metres, start = null, capacity = null }) {
         contract: c,
         held: heldOf(c, state.mask),
         drops: tasks.filter((t, i) => t.c === c && !t.pickup && !(state.mask & (1 << i))).map((t) => t.i),
-        sure: (pickupsOf[c] & ~state.mask) === 0 && !tasks.some((t, i) => t.c === c && !t.pickup && state.mask & (1 << i) && loads[c].drops[t.i].amount == null),
+        sure: ((pickupsOf[c] & ~state.mask) === 0 || (loads[c].gives && !(state.mask & openOf[c]))) && !tasks.some((t, i) => t.c === c && !t.pickup && state.mask & (1 << i) && loads[c].drops[t.i].amount == null),
       }));
       before = state;
     }
   }
-  return { metres: best.d, exact: steps < SEARCH_STEPS, held: held(0), stops };
+  return { metres: best.d, exact: steps < SEARCH_STEPS, held: held(0), stops, over: capacity !== null && stops.some((s) => s.held > capacity) };
 }
 
 /** "28 Gm", "under 1 Gm". */

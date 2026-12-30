@@ -45,7 +45,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Sound off, tones only, or spoken call-outs, with a volume control. Speech uses a voice installed in Windows.
 
 **Notices and records** (from the game's log)
-- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts. With the optional Star Citizen Wiki lookup, also the company, reputation and station facilities, and the shortest route for the hauling contracts you tick. With the FleetYards.net lookup too, the Load master view plans where each contract's boxes go in the ship, so that what leaves first is not behind the rest: a plan, as the deck cannot see your hold. When you order cargo at a freight elevator, the deck shows which contract it is for, if the game's log names one.
+- Contracts with their pickup and drop-off places, cargo and progress, and a cargo plan for hauling contracts. With the optional Star Citizen Wiki lookup, also the company, reputation and station facilities, and the shortest route for the hauling contracts you tick. With the FleetYards.net lookup too, the Load master view plans where each contract's boxes go in the ship, so that what leaves first is not behind the rest, seen from above or in 3D, box by box: a plan, as the deck cannot see your hold. When you order cargo at a freight elevator, the deck shows which contract it is for, if the game's log names one.
 - Hangar queue and hangar ready notices; finished refinery jobs.
 - Incident log: crimes against you, your ships destroyed or disabled, deaths, missile warnings and restricted areas. Copy or save an incident to attach to a bug report.
 - Session recording (the red dot on the Actions bar), with a summary of where you went and what happened (the film strip).
@@ -109,7 +109,7 @@ You can replace the deck's pictures of you and your ship, give each ship a pictu
 The deck does not read the game's memory or network traffic, does not change any game files, and does not extract anything from the game files.
 
 **What the deck stores, and where**
-- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), names the deck learned for cargo places, FleetYards grids and Star Citizen Wiki answers if you use those lookups, your art (`art`), your recordings (`recordings`) and the crash log (`logs`).
+- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), names the deck learned for cargo places, finished pictures of your 3D models, FleetYards grids and Star Citizen Wiki answers if you use those lookups, your art (`art`), your recordings (`recordings`) and the crash log (`logs`).
 - `Documents\Pedestrian Flight Deck`: incident reports, only when you save one.
 
 Incidents are kept for 30 days, and you can delete any of them sooner in the Incidents window. A finished contract stays listed for an hour, and one with no news for three days is dropped. FleetYards grids are looked up again after a week, and Star Citizen Wiki answers when the wiki has a new game version. Recordings are kept until you delete them in the Recordings window. Your settings, chosen actions, the ships you have boarded, the lookups' answers and how your pictures are turned are kept until you change them or remove the app. "Reset settings" in Settings puts the settings back to their defaults.
@@ -190,7 +190,7 @@ With thanks to the people who run them. Both are independent: they don't run or 
 
 - Pedestrian Flight Deck: BSD 3-Clause. See [LICENSE](LICENSE).
 - Star Citizen SDK: the Star Citizen Developer Terms and Licence, with its notices, in [licenses/starcitizen-sdk](licenses/starcitizen-sdk). Those terms cover the SDK, not this app's own code.
-- Third-party Rust crates: their licences are listed in [licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt).
+- Third-party Rust crates, and the two decoders in `ui/vendor` that unpack 3D models (Google's Draco and meshoptimizer): their licences are listed in [licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt).
 
 ## Trademarks
 

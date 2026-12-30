@@ -1,6 +1,7 @@
 // Checks every colour theme and alert-colour set in ui/style.css: text contrast on the panels and
 // dialogs, dark text on accent and alert colours, and that the alert colours stay apart from each
 // other and from the theme's fill and group colours (shields, picture, health, fuel), with normal vision and simulated colour blindness (Machado 2009).
+// Also the colours of loads (--load-*), which all themes share: text on them, and that they stay apart from each other and from the alert colours.
 // Run from the project folder: node tools/check-themes.js ui/style.css. A dev tool; not part of the app.
 const fs = require('fs');
 const css = fs.readFileSync(process.argv[2], 'utf8');
@@ -66,6 +67,31 @@ for (const [tn, T] of Object.entries(themes)) {
     }
     out.push(`${tn.padEnd(9)} ${an.padEnd(11)} ${lines.length ? lines.join('; ') : 'ok'}`);
   }
+}
+{
+  const load = Object.fromEntries(Object.entries(vars(css)).filter(([k]) => k.startsWith('load-')).map(([k, v]) => [k.slice(5), rgb(v)]));
+  const { light, dark, ...all } = load;
+  const names = Object.keys(all);
+  const lines = [];
+  const need = (label, value, min, soft) => { if (value < min) { lines.push(`${soft ? 'WARN' : 'FAIL'} ${label} ${value.toFixed(1)} < ${min}`); soft ? warns++ : fails++; } };
+  const blind = Object.entries(M);
+  for (const n of names) need(`text on load ${n}`, contrast(all[n], n === 'rest' || n.endsWith('-1') ? dark : light), 4.5);
+  names.forEach((a, i) => names.slice(i + 1).forEach((b) => {
+    const kin = a[0] === b[0]; // Two shades of one contract. The first three are the furthest apart.
+    const far = [a, b].every((n) => Number(n.slice(2)) <= 3);
+    need(`load ${a}/${b} apart (normal)`, dE(all[a], all[b]), kin ? (far ? 10 : 5) : 15);
+    for (const [vn, m] of blind) { const d = dE(all[a], all[b], m); need(`load ${a}/${b} apart (${vn})`, d, kin ? (far ? 10 : 5) : 8, !kin && d >= 6); }
+  }));
+  const alerts = new Set(Object.values(themes).flatMap((T) => Object.values(alertSets).flatMap((s) => ['warning', 'danger', 'good'].map((k) => `${s} ${T[`${s}-${k}`]}`))));
+  for (const alert of alerts) {
+    const [set, colour] = [alert.slice(0, 2), rgb(alert.slice(alert.indexOf(' ') + 1))];
+    for (const n of names) {
+      // The grey is as light as the alert colours, but has no colour.
+      need(`load ${n} apart from alert ${alert} (normal)`, dE(all[n], colour), n === 'rest' ? 10 : 15);
+      for (const [vn, m] of set === 'rg' ? blind.slice(0, 2) : set === 'by' ? blind.slice(2) : []) { const d = dE(all[n], colour, m); need(`load ${n} apart from alert ${alert} (${vn})`, d, 6); }
+    }
+  }
+  out.push(`loads ${String(names.length).padStart(3)} colours  ${lines.length ? lines.join('; ') : 'ok'}`);
 }
 console.log(out.join('\n'));
 console.log(`\n${fails} fail, ${warns} warn (6 to 8 under colour blindness: allowed only with words or blinking as well)`);

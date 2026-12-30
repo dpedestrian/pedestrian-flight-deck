@@ -58,8 +58,8 @@ Each kind has its strengths:
   drops. They take the most care to make (see "Drawings" below).
 * Images (PNG, JPG or WebP) show as you made them, with a thin outline that turns amber or red as
   health drops.
-* 3D models are drawn from above once, when the art loads, in the deck's own colour (see "3D
-  models" below). After that they cost no more than an image.
+* 3D models are drawn from above once, in their own colours and textures or in the deck's colour
+  (see "3D models" below). After that they cost no more than an image.
 
 
 Images (PNG, JPG or WebP)
@@ -81,10 +81,27 @@ Images (PNG, JPG or WebP)
 3D models (GLB, glTF, OBJ or STL)
 ---------------------------------
 
-* At most 25 MB and 300,000 triangles. To reduce a model, use Blender's Decimate modifier.
-* glTF must be one file: GLB, or glTF with everything embedded. Compressed models (Draco or
-  meshopt) aren't supported, so export without compression.
-* Only the shape is used: colours and textures are left out.
+* At most 100 MB, 10 million triangles and 15 million points. To reduce a model, use Blender's
+  Decimate modifier.
+* glTF must be one file: GLB, or glTF with everything embedded. Compressed models work as they are:
+  the deck unpacks Draco and meshopt by itself.
+* A glTF model shows in its own colours: textures (PNG, JPG or WebP, at most 8192 pixels a side),
+  material colours, colours at its points, and see-through and glowing parts. An OBJ can have
+  colours at its points; its material file (.mtl) isn't read. If you'd rather have the deck's
+  colour, click "Deck's colour" in Settings > Art; "Own colours" brings the model's back. A model
+  without colours, or in plain grey, always shows in the deck's colour.
+* A texture that is missing or can't be read is left out: that part shows in its plain colour, and
+  Settings > Art says how many there were. Textures must be inside the file.
+* The model doesn't move: the deck draws it once and keeps the finished picture, so only the first
+  time takes a moment. That is one to three seconds for most models, and 10 to 20 for the
+  largest, which can also need 3 GB of memory for that time if packed with Draco. A lighter version
+  of the same model needs less of both. The deck draws it again when you change the file, its
+  side, its turn or its colours.
+* While a model is being drawn, Settings > Art shows how far it is. If it takes longer than a
+  second, the ship view does too, and the deck's own drawing, or your picture for all ships, shows
+  until it is ready. There is no percentage while a large part is unpacked: the deck can't know it.
+* A GLB, glTF or OBJ comes in seen from its +Y side with -Z up in the picture, and an STL from its
+  +Z side with +Y up. Export a ship with its nose that way and it comes in right.
 * Models don't agree on which way is up. If yours comes in seen from the side or pointing the
   wrong way, use its "Other side" and "Turn" buttons in Settings > Art. The deck remembers them.
 
@@ -175,11 +192,13 @@ Settings > Art gives the reason. The usual ones:
 * "... is used for this picture instead": there are two files for the same picture. Keep one.
 * "Background kept: the corners aren't one colour": cut the picture out in an image editor and
   save it as PNG with a see-through background.
-* "Compressed models aren't supported" or "uses separate files": export the model again as one
-  .glb file, without compression.
+* "Uses separate files": export the model again as one .glb file.
+* "Can't read this kind of compression": export the model again with Draco or meshopt compression,
+  or with none.
+* "Damaged or cut off": the file isn't complete, or not what it says it is. Export it again.
 * "No shapes on the layers far, near, glass, detail": name your layers.
 * "Not valid SVG": save it again from your drawing program, as plain or Inkscape SVG.
-* "Too big" or "Too detailed": simplify it (Inkscape: Path > Simplify; Blender: Decimate), or
+* "Too big", "Too detailed", "Not enough memory" or "Took longer than 2 minutes": simplify it (Inkscape: Path > Simplify; Blender: Decimate), or
   make an image smaller or save a background as JPG.
 * "The picture could not be shown": the file may be damaged. Save it again.
 

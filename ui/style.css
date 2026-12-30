@@ -150,6 +150,21 @@
   --line: rgb(var(--tint) / 0.18); --track: rgb(var(--tint) / 0.14);
   --scene-chroma: 1.3;
 }
+/* The loads of the Load master, the same in every theme: --load-<contract>-<drop-off>, a hue for contracts A, B and C, and for
+   their drop-offs shades of it in the order that keeps the first ones furthest apart. All other contracts are --load-rest.
+   Any two hues in any shade stay apart, for colour-blind eyes too, and from every theme's alert colours. Text on them:
+   --load-dark on the first shade and on the grey, --load-light on the others. tools/check-themes.js checks all of it. */
+:root {
+  --load-1-1: 4 149 154; --load-1-2: 0 108 118; --load-1-3: 1 69 81; --load-1-4: 1 128 137; --load-1-5: 1 88 100;
+  --load-2-1: 169 110 55; --load-2-2: 133 72 23; --load-2-3: 95 37 0; --load-2-4: 151 91 39; --load-2-5: 116 53 5;
+  --load-3-1: 125 99 243; --load-3-2: 98 56 198; --load-3-3: 71 0 150; --load-3-4: 112 78 220; --load-3-5: 85 31 176;
+  --load-rest: 192 183 195; --load-light: 255 255 255; --load-dark: 0 0 0;
+}
+/* tintLoad() in hold3d.js gives a node its data-load. Only the Load master shows it so far. */
+[data-load="1-1"] { --load: var(--load-1-1); } [data-load="1-2"] { --load: var(--load-1-2); } [data-load="1-3"] { --load: var(--load-1-3); } [data-load="1-4"] { --load: var(--load-1-4); } [data-load="1-5"] { --load: var(--load-1-5); }
+[data-load="2-1"] { --load: var(--load-2-1); } [data-load="2-2"] { --load: var(--load-2-2); } [data-load="2-3"] { --load: var(--load-2-3); } [data-load="2-4"] { --load: var(--load-2-4); } [data-load="2-5"] { --load: var(--load-2-5); }
+[data-load="3-1"] { --load: var(--load-3-1); } [data-load="3-2"] { --load: var(--load-3-2); } [data-load="3-3"] { --load: var(--load-3-3); } [data-load="3-4"] { --load: var(--load-3-4); } [data-load="3-5"] { --load: var(--load-3-5); }
+[data-load="rest"] { --load: var(--load-rest); }
 /* Alert colours, from the theme: --std-* standard, --rg-* for red-green colour blindness
    (deuteranopia, protanopia), --by-* for blue-yellow (tritanopia). Each set stays apart from the
    theme's fill. The blue theme's sets are every theme's default (:root always matches). */
@@ -699,7 +714,10 @@ footer.panel { padding-top: 0.5rem; }
 #contracts-list li[data-tracked] .way { color: var(--accent); }
 #contracts-list li[data-ended] .way { font-size: 1rem; font-weight: 400; }
 #contracts-list summary { padding: 0.7rem 0; color: var(--quiet); cursor: pointer; }
-#contracts-list .typed { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0 0 0.7rem 2.15rem; color: var(--warning); }
+#contracts-list .typed { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 0.7rem 2.15rem; color: var(--warning); }
+#contracts-list div.typed { display: flex; margin-right: 3.65rem; gap: 0.3rem 1.2rem; }
+#contracts-list div.typed label { display: inline-flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--ink); }
+#contracts-list .load .typed { justify-content: flex-end; margin: 0; color: inherit; }
 #contracts-list .more { margin: 0 0 0.8rem 2.15rem; padding: 0.5rem 0.9rem; border-radius: 0.6rem; background: rgb(var(--panel) / 0.55); }
 #contracts-list .more p { margin: 0.2rem 0; }
 #contracts-list .more li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.25rem 0; }
@@ -746,12 +764,24 @@ footer.panel { padding-top: 0.5rem; }
 :is(#route-view, #load-view) .do { grid-column: 2 / 4; display: flex; align-items: baseline; gap: 0.6rem; }
 :is(#route-view, #load-view) .do > :first-child { flex: none; width: 3.8rem; }
 .letter { flex: none; display: inline-grid; place-items: center; min-width: 1.5rem; height: 1.5rem; padding: 0 0.3rem; border-radius: 0.35rem; background: rgb(var(--glow) / 0.16); color: var(--ink); font-size: 0.95rem; font-weight: 600; }
-#contracts-list .way .letter { margin-right: 0.5rem; }
+#contracts-list :is(.way, .place, .typed) .letter { margin-right: 0.5rem; }
 :is(#route-view, #load-view) .leave { color: var(--quiet); }
 :is(#route-view, #load-view) .cargo { min-width: 0; }
 :is(#route-view, #load-view) .cargo small { display: block; }
 :is(#route-view, #load-view) .do button { flex: none; margin-left: auto; min-height: 1.9rem; padding: 0.1rem 0.7rem; font-size: 0.9rem; }
 :is(#route-view, #load-view) .hold { grid-column: 2 / 4; color: var(--quiet); font-size: 0.9rem; }
+:is(#route-view, #load-view) > .waiting { padding: 0.5rem 0.9rem; border-left: 3px solid var(--accent); color: var(--ink); }
+:is(#route-view, #load-view)[data-waiting] > :not(.waiting) { opacity: 0.45; }
+.choices { margin: 0.6rem 0; padding: 0.6rem 0.8rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.choices p { margin: 0 0 0.5rem; }
+.choices > :last-child { margin-bottom: 0; }
+.choices div { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem; }
+.choices button { flex: 1 1 14rem; display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; padding: 0.4rem 0.8rem; text-align: left; }
+.choices button b { font-weight: 600; }
+.choices button span { font-size: 0.9rem; }
+.choices button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+:is(#route-view, #load-view) .got { display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; }
+:is(#route-view, #load-view) .got input { width: 5rem; min-height: 1.9rem; padding: 0.1rem 0.4rem; }
 #load-view .split { display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1.4rem; margin: 0.6rem 0; }
 #load-view .view { position: sticky; top: 0; display: block; align-self: start; min-height: 0; }
 #load-view li { cursor: pointer; }
@@ -760,6 +790,15 @@ footer.panel { padding-top: 0.5rem; }
 #load-view .ends { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 #load-view .ends button { min-height: 1.9rem; padding: 0.1rem 0.7rem; }
 #load-view .ends button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+#load-view .part { grid-column: 2 / 4; display: flex; flex-direction: column; gap: 0.1rem; padding: 0.15rem 0.5rem; margin-left: -0.5rem; border-left: 3px solid transparent; }
+#load-view .part[data-shown] { border-left-color: var(--accent); border-radius: 0 0.4rem 0.4rem 0; background: rgb(var(--panel-hi)); }
+#load-view .stop .now { color: var(--accent); font-weight: 600; }
+#load-view .stow { grid-column: 2 / 4; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.8rem; padding-top: 0.3rem; }
+#load-view .stow button, #load-view p > button { min-height: 1.9rem; padding: 0.1rem 0.7rem; }
+#load-view .stow small { flex: 1; min-width: 12rem; }
+#load-view .walk { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.4rem; color: var(--quiet); font-size: 0.9rem; }
+#load-view .walk button { min-height: 1.9rem; padding: 0.1rem 0.7rem; }
+#load-view .walk button[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 #load-view h3 { margin: 0.4rem 0; font-size: 1.05rem; }
 #load-view h4 { margin: 0 0 0.25rem; color: var(--quiet); font-size: 0.9rem; font-weight: 400; text-align: center; }
 #load-view .view p { font-size: 0.9rem; text-align: center; }
@@ -768,12 +807,21 @@ footer.panel { padding-top: 0.5rem; }
 #load-view .bay { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; }
 #load-view .beside { flex: none; display: flex; align-items: center; gap: 2px; }
 #load-view .grid { position: relative; min-width: 0; border: 1px solid var(--line); border-radius: 0.3rem; background: rgb(var(--deep) / 0.5); }
-#load-view .block { position: absolute; left: 0; right: 0; overflow: hidden; display: flex; flex-direction: column; padding: 0.25rem 0.5rem; border: 2px solid var(--line); border-radius: 0.35rem; background: rgb(var(--panel-hi)); line-height: 1.25; }
+#load-view .block { position: absolute; overflow: hidden; display: flex; flex-direction: column; padding: 0.25rem 0.5rem; border: 2px solid var(--line); border-radius: 0.35rem; background: rgb(var(--panel-hi)); line-height: 1.25; }
+#load-view .block > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.4rem; min-width: 0; }
+#load-view .block > div + div { margin-top: 0.3rem; }
 #load-view .block b { font-size: 1.2rem; }
+#load-view .block span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#load-view .block small { flex-basis: 100%; }
 #load-view .block em { margin-top: auto; font-size: 0.85rem; font-style: normal; }
-#load-view .block.short { flex-flow: row wrap; align-content: center; align-items: baseline; gap: 0 0.5rem; padding: 0 0.4rem; }
+#load-view .block.short { padding: 0 0.4rem; }
+#load-view .block.short > div + div { margin-top: 0; }
 #load-view .block.short b { font-size: 1rem; }
 #load-view .block.short em { margin: 0; }
+#load-view .block.narrow { padding: 0 0.25rem; }
+#load-view .block.narrow > div { flex: none; flex-flow: column nowrap; }
+#load-view .block.narrow span { flex: none; writing-mode: vertical-rl; font-size: 0.9rem; }
+#load-view .block.narrow small { display: none; }
 #load-view .block[data-state="new"] { border-color: var(--accent); }
 #load-view .block[data-state="out"] { border: 2px dashed var(--good); background: rgb(var(--panel)); }
 #load-view .block[data-state="move"] { border-color: var(--warning); }
@@ -990,3 +1038,56 @@ dialog form button:disabled { opacity: 0.45; cursor: default; }
 .swatches[data-alerts] i:nth-child(1) { background: var(--good); }
 .swatches[data-alerts] i:nth-child(2) { background: var(--warning); }
 .swatches[data-alerts] i:nth-child(3) { background: var(--danger); }
+
+/* ---- The hold in 3D (hold3d.js), in the Load master view ---- */
+#load-view .seen-as { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.4rem 1.2rem; margin: 0.4rem 0; }
+#load-view .seen-as > div { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+#load-view .seen-as button { min-height: 1.9rem; padding: 0.1rem 0.7rem; }
+#load-view .seen-as button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+#load-view .hold3d canvas { display: block; box-sizing: border-box; width: 100%; height: clamp(16rem, 44vh, 34rem); border: 1px solid var(--line); border-radius: 0.6rem; background: rgb(var(--deeper) / 0.6); cursor: grab; touch-action: none; }
+#load-view .hold3d canvas.turning { cursor: grabbing; }
+#load-view .hold3d canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#load-view .hold3d p { text-align: left; }
+#load-view .hold3d .walk button { flex: none; }
+#load-view .hold3d .walk p { flex: 1; display: grid; align-items: center; min-height: 2.7em; margin: 0; color: var(--ink); font-size: 0.95rem; line-height: 1.35; }
+#load-view .hold3d .quiet { margin: 0.3rem 0 0; font-size: 0.85rem; }
+#load-view .key { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 0.3rem 0.8rem; margin: 0.6rem 0; padding: 0; list-style: none; }
+#load-view .key li { display: flex; align-items: center; gap: 0.5rem; min-width: 0; padding: 0; border: 0; cursor: default; }
+#load-view .key b { flex: none; min-width: 1.9rem; padding: 0.05rem 0.3rem; border: 2px solid var(--line); border-radius: 0.3rem; text-align: center; }
+#load-view .key b:is([data-state="new"], [data-state="more"]) { border-color: var(--accent); }
+#load-view .key b[data-state="out"] { border: 2px dashed var(--good); }
+#load-view .key b[data-state="move"] { border: 4px double var(--warning); }
+#load-view .key span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#load-view .key em { flex: none; color: var(--quiet); font-size: 0.85rem; font-style: normal; }
+/* A load's colour, on its tag in the plan, in the key and on its boxes seen from above. The tag's text is always there too. */
+#load-view :is(.letter, .key b, .block, .block > div)[data-load] { background: rgb(var(--load)); color: rgb(var(--load-light)); }
+#load-view :is(.letter, .key b, .block, .block > div):is([data-load$="-1"], [data-load="rest"]) { color: rgb(var(--load-dark)); }
+#load-view .letter[data-load] { box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.4); } /* The darkest ones are close to the panel. */
+#load-view .block[data-load] small, #load-view .block [data-load] small { color: inherit; }
+#load-view .block > [data-load] { box-shadow: -0.15rem 0 rgb(var(--load)), 0.15rem 0 rgb(var(--load)); }
+#load-view [data-load="rest"][data-state] { box-shadow: inset 0 0 0 2px rgb(var(--deeper) / 0.86); } /* The outline is light, too. */
+/* The picture needs more room than the one from above. */
+@media (min-width: 52.01rem) {
+  #contracts-dialog:has(#pane-load:not([hidden]) .hold3d) { width: min(78rem, 94vw); }
+  #load-view .split:has(.hold3d) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+}
+
+/* ---- A ship whose rooms have doors of their own, from above, in the Load master view ---- */
+#load-view .rooms { display: flex; flex-direction: column; gap: 0.35rem; }
+#load-view .room { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.2rem; }
+#load-view .room h4 { grid-column: 1 / -1; margin: 0; text-align: left; }
+#load-view .room[data-empty] h4 { padding: 0 0.5rem; border: 1px dashed var(--line); border-radius: 0.3rem; }
+#load-view .floor { position: relative; grid-column: 2; }
+#load-view .floor .grid { position: absolute; }
+#load-view .floor .block.short { line-height: 1.12; }
+#load-view .floor .block.short > div:not(:only-of-type) small { display: none; }
+#load-view .floor .block.narrow.short span { display: none; } /* No room for a place's name: the tag says it, and the list. */
+#load-view .view .door { grid-column: 2; margin: 0; padding: 0.05rem; border-radius: 0.3rem; background: rgb(var(--glow) / 0.16); color: var(--ink); font-size: 0.8rem; text-align: center; }
+#load-view .view .door:is([data-side="left"], [data-side="right"]) { writing-mode: vertical-rl; }
+#load-view .view .door[data-side="left"] { grid-column: 1; transform: rotate(180deg); }
+#load-view .view .door[data-side="right"] { grid-column: 3; }
+
+/* ---- A 3D model being drawn (models.js), in the ship view ---- */
+/* A line of its own under the picture, which makes room for it, so it covers no reading. The gear is on the left. */
+#ship-model { margin: 0 0 0 9.5rem; text-align: right; font-size: 0.85rem; color: var(--quiet); overflow-wrap: anywhere; }
+#ship-model:has(> :first-child:empty) { position: absolute; } /* Takes no room, but stays there for screen readers. */
