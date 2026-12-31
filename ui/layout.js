@@ -446,7 +446,8 @@ const deckLayout = (() => {
     // Shared: a frame with tabs. The panels behind keep their size there, so that the place keeps its height.
     const frame = document.createElement('div');
     frame.className = 'shared panel-frame';
-    frame.classList.toggle('grow', place.some((id) => PANELS[id].opens || node(id).classList.contains('grow')));
+    // Not only as high as what is in the panels: one with a share has no height of its own, and would get what the others leave it.
+    frame.classList.toggle('grow', place.some((id) => PANELS[id].opens || PANELS[id].share || node(id).classList.contains('grow')));
     frame.style.setProperty('--room', `${roomOf(place, how)}rem`);
     frame.style.setProperty('--share', Math.max(...place.map((id) => PANELS[id].share ?? 1)));
     const front = frontOf(place, layout);

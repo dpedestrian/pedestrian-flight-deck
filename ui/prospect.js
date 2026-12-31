@@ -695,6 +695,13 @@ const prospect = (() => {
       }));
     }
     rows.forEach(({ at }, i) => { if (at !== null) setText(list.children[i].querySelector('.pp-since'), ago(at).join(' ').replace(' ago', '')); });
+    // As many as have room, the newest first: the style sheet can't know that a row takes two lines.
+    const body = list.parentElement, space = `${key} ${body.clientWidth} ${body.clientHeight}`;
+    const over = () => (head?.offsetHeight ?? body.firstElementChild.offsetHeight) + parseFloat(getComputedStyle(body).rowGap) + list.offsetHeight > body.clientHeight + 1;
+    if (!body.clientHeight || (list.dataset.space === space && !over())) return;
+    list.dataset.space = space;
+    for (const row of list.children) row.hidden = false;
+    for (let i = list.children.length - 1; i > 0 && over(); i--) list.children[i].hidden = true;
   }
 
   // ---- The whole panel
