@@ -7,7 +7,8 @@
 // cannot be told apart once mixed. Every load therefore gets a part of a grid to itself if there is room
 // for that. If not, narrower parts side by side, then one part for loads that leave at the same stop, and
 // last any loads on top of each other. On one that leaves earlier only if there is no plan otherwise. Every box has a place of its own. It comes out towards the ramp, so a box in front of
-// it, or standing on it, is in its way: players report that a box is held in until those are moved.
+// it, or standing on it, is in its way: players report that a box is held in until those are moved. Cargo touching two opposite
+// sides of a box locks it too, see touchSides, and between two stacks a box goes in only so deep, see GAP_DEPTH.
 // The sizes and positions of the grids are FleetYards.net's. It does not say where a ship's ramp is.
 //
 // This is a plan. The deck cannot see where a box really is.
@@ -15,6 +16,12 @@
 const CELL = 1.25;
 /** Grids this far apart along the ship, or overlapping this little across it, count as beside each other. */
 const HALF_CELL = CELL / 2;
+/**
+ * How deep between two stacks a box can still be put, in cells: from the lower of their tops down to its floor. As DPedestrian
+ * found in the game: a box goes in one large box deep and snaps to the grid, but any deeper it gets stuck between them.
+ * Once it is in, it is locked.
+ */
+const GAP_DEPTH = 2;
 
 /**
  * The rows of grids from left to right, each { name, holds: [{ index, words, rank, x, y, z, max_box, left, right }] } from the
@@ -40,8 +47,9 @@ function loadRows(holds, end) {
   const twin = (h) => h.across > HALF_CELL && all.some((o) => o.x === h.x && o.y === h.y && Math.abs(o.across + h.across) < HALF_CELL && Math.abs(o.along - h.along) < HALF_CELL && Math.abs(o.height - h.height) < HALF_CELL);
   const middle = (row) => row.reduce((sum, h) => sum + h.across * h.x * h.y, 0) / row.reduce((sum, h) => sum + h.x * h.y, 0);
   rows.sort((a, b) => middle(a) - middle(b));
+  const floors = new Map(all.map((h) => [h.index, h.height / CELL - h.z / 2]));
   const names = { 1: ['Hold'], 2: ['Left', 'Right'], 3: ['Left', 'Middle', 'Right'] }[rows.length] ?? rows.map((_, i) => `Row ${i + 1} from the left`);
-  return rows.map((whole, i) => {
+  return besideEach(rows.map((whole, i) => {
     const row = [...whole].sort((a, b) => (end === 'rear' ? a.along - b.along : b.along - a.along) || a.across - b.across);
     let rank = 0;
     const ranks = row.map((h, k) => (k && Math.abs(h.along - row[k - 1].along) > HALF_CELL ? (rank += 1) : rank));
@@ -53,10 +61,31 @@ function loadRows(holds, end) {
       const fromFront = end === 'rear' ? ranks[k] : rank - ranks[k];
       const part = rank === 0 ? '' : rank === 1 ? ['front part', 'rear part'][fromFront] : `part ${fromFront + 1} from the front`;
       const side = beside.length === 1 ? '' : beside.length === 2 ? sidesOf(beside)[beside.indexOf(h)] : `${beside.indexOf(h) + 1} from the left`;
-      return { index: h.index, words: [bay, part, side].filter(Boolean).join(', ') || 'the hold', rank: ranks[k], x: h.x, y: h.y, z: h.z, max_box: h.max_box, left: h.across - h.x * HALF_CELL, right: h.across + h.x * HALF_CELL, ...(twin(h) ? { flip: true } : {}) };
+      return { index: h.index, words: [bay, part, side].filter(Boolean).join(', ') || 'the hold', rank: ranks[k], x: h.x, y: h.y, z: h.z, max_box: h.max_box, left: h.across - h.x * HALF_CELL, right: h.across + h.x * HALF_CELL,
+        at: [h.across / CELL - h.x / 2, (end === 'rear' ? h.along : -h.along) / CELL - h.y / 2], size: [h.x, h.y], ...(twin(h) ? { flip: true } : {}) };
     });
     return { name: names[i], holds };
-  });
+  }), floors);
+}
+
+const NEXT_TO = 0.1; // In cells. Grids beside each other are not placed to the last millimetre.
+/**
+ * Notes the grids right beside each other, as cargo in one touches cargo in the other: `near` of a grid has the `index` of those, and `near` of a
+ * row the other rows with one. Only if there is one. `floors`: how high each grid is, in cells, by index. Its `at` is its corner in cells, `size` along the same axes.
+ */
+function besideEach(rows, floors) {
+  const against = (a, b, k) => Math.min(Math.abs(a.at[k] + a.size[k] - b.at[k]), Math.abs(b.at[k] + b.size[k] - a.at[k])) < NEXT_TO
+    && Math.min(a.at[1 - k] + a.size[1 - k], b.at[1 - k] + b.size[1 - k]) - Math.max(a.at[1 - k], b.at[1 - k]) > NEXT_TO;
+  const grids = rows.flatMap((row) => row.holds);
+  for (const h of grids) {
+    const near = grids.filter((q) => q !== h && Math.abs(floors.get(q.index) - floors.get(h.index)) < NEXT_TO && (against(h, q, 0) || against(h, q, 1)));
+    if (near.length) h.near = near.map((q) => q.index);
+  }
+  for (const [r, row] of rows.entries()) {
+    const near = [...rows.keys()].filter((o) => o !== r && rows[o].holds.some((q) => row.holds.some((h) => h.near?.includes(q.index))));
+    if (near.length) row.near = near;
+  }
+  return rows;
 }
 
 /**
@@ -103,6 +132,7 @@ function doorRows(holds, doors, whole = new Set()) {
   // From door to door: along the ship, or all the way round it.
   const far = (a, b) => Math.abs(a.room - b.room) + (a.side && b.side && a.side !== b.side ? 5 : 0);
   for (const row of rows) row.walk = rows.map((other) => far(row, other));
+  besideEach(rows, new Map(rows.flatMap((row) => row.holds.map((h) => { const { place, z } = holds[Number.parseInt(h.index, 10)]; return [h.index, place.height / CELL - z / 2]; }))));
   for (const [i, row] of rows.entries()) row.next = [...rows.keys()].filter((r) => r !== i).sort((a, b) => row.walk[a] - row.walk[b] || a - b);
   return rows;
 }
@@ -141,6 +171,14 @@ function inShip({ out, x: X, y: Y }, { x, dx, y, dy }) {
   return { x, dx, y: out === 'front' ? Y - y - dy : y, dy };
 }
 
+/** The other way round: a box in the grid `from`, which stands beside `hold`, in the directions and from the corner of that one. */
+function asIn(hold, from, b) {
+  const s = inShip(from, b);
+  const [x, y] = [from.at[0] + s.x - hold.at[0], from.at[1] + s.y - hold.at[1]];
+  if (hold.out === 'left' || hold.out === 'right') return { ...b, x: y, dx: s.dy, y: hold.out === 'left' ? hold.y - x - s.dx : x, dy: s.dx };
+  return { ...b, x, dx: s.dx, y: hold.out === 'front' ? hold.y - y - s.dy : y, dy: s.dy };
+}
+
 /** Whether cargo in the grid `near` is between the ramp and cargo in `far`, both of one row. */
 const isBefore = (near, far) => near.rank > far.rank && Math.min(near.right, far.right) - Math.max(near.left, far.left) > HALF_CELL;
 const meet = (a, aSize, b, bSize) => a < b + bSize && b < a + aSize;
@@ -160,6 +198,120 @@ function holdsIn(q, p, holdOf) {
   if (!meet(q.x, q.dx, p.x, p.dx)) return false;
   if (q.y >= p.y + p.dy) return meet(q.z, q.dz, p.z, p.dz);
   return q.z === p.z + p.dz && meet(q.y, q.dy, p.y, p.dy);
+}
+
+/** The boxes of `others` right beside `p` that `test` takes, by side: [left, right, further in, nearer the way out]. The edge of a grid is no cargo. */
+function besideOf(p, others, holdOf, test) {
+  const sides = [[], [], [], []];
+  const hold = holdOf.get(p.hold);
+  for (const o of others) {
+    if (o === p || (o.hold !== p.hold && !hold.near?.includes(o.hold)) || !test(o)) continue;
+    if (o.hold === p.hold) {
+      const along = meet(o.y, o.dy, p.y, p.dy);
+      if (along && (o.x + o.dx === p.x || p.x + p.dx === o.x)) sides[o.x < p.x ? 0 : 1].push(o);
+      else if (!along && (o.y + o.dy === p.y || p.y + p.dy === o.y) && meet(o.x, o.dx, p.x, p.dx)) sides[o.y < p.y ? 2 : 3].push(o);
+      continue;
+    }
+    const q = asIn(hold, holdOf.get(o.hold), o);
+    const [x, y] = [Math.min(q.x + q.dx, p.x + p.dx) - Math.max(q.x, p.x), Math.min(q.y + q.dy, p.y + p.dy) - Math.max(q.y, p.y)];
+    if (y > NEXT_TO && Math.abs(x) < NEXT_TO) sides[q.x < p.x ? 0 : 1].push(o);
+    else if (x > NEXT_TO && Math.abs(y) < NEXT_TO) sides[q.y < p.y ? 2 : 3].push(o);
+  }
+  return sides;
+}
+/** Those of two opposite sides, if there is cargo on both: [[box], [box]], or null. */
+const oppositeOf = ([a, b, c, d]) => (a.length && b.length ? [a, b] : c.length && d.length ? [c, d] : null);
+/**
+ * What touches a box, by side. On two opposite sides that locks it, however small those boxes are, however little they touch, and with a
+ * free top or a free way to the ramp too. As DPedestrian tested in the game: it sometimes lets such a box go, but not reliably.
+ */
+const touchSides = (p, others, holdOf) => besideOf(p, others, holdOf, (o) => meet(o.z, o.dz, p.z, p.dz));
+/** The stacks that a box would have to go down between, by side: what reaches more than `depth` cells above its floor. */
+const gapSides = (p, others, holdOf, depth = GAP_DEPTH) => besideOf(p, others, holdOf, (o) => o.z + o.dz > p.z + depth);
+/** Whether a box can't be put in its place, as that is too deep between `others`. */
+const tooDeep = (p, others, holdOf) => oppositeOf(gapSides(p, others, holdOf)) !== null;
+const scuOf = (boxes) => boxes.reduce((sum, b) => sum + b.size, 0);
+const highest = (boxes) => boxes.reduce((most, b) => Math.max(most, b.z + b.dz), 0);
+
+/** Where the boxes are: for each grid with some, by index, { hold, row, boxes, cells }, `cells` being the box in each cell. */
+function boxGrids(boxes, holdOf) {
+  const grids = new Map();
+  putIn(grids, boxes, holdOf);
+  return grids;
+}
+/** Puts more boxes in, or with `out` takes these out again. */
+function putIn(grids, boxes, holdOf, out = false) {
+  for (const b of boxes) {
+    if (!grids.has(b.hold)) { const hold = holdOf.get(b.hold); grids.set(b.hold, { hold, row: b.row, boxes: new Set(), cells: new Array(hold.x * hold.y * hold.z).fill(null) }); }
+    const { hold: { x: X, y: Y }, boxes: own, cells } = grids.get(b.hold);
+    if (out) own.delete(b); else own.add(b);
+    for (let z = b.z; z < b.z + b.dz; z += 1) for (let y = b.y; y < b.y + b.dy; y += 1) for (let x = b.x; x < b.x + b.dx; x += 1) cells[(z * Y + y) * X + x] = out ? null : b;
+  }
+}
+/** The boxes with a cell in this part of a grid, up to but not including the second of each pair. */
+function boxesIn({ hold: { x: X, y: Y, z: Z }, cells }, [x0, x1], [y0, y1], [z0, z1]) {
+  const some = [];
+  for (let z = Math.max(z0, 0); z < Math.min(z1, Z); z += 1) for (let y = y0; y < y1; y += 1) for (let x = Math.max(x0, 0); x < Math.min(x1, X); x += 1) {
+    const b = cells[(z * Y + y) * X + x];
+    if (b && !some.includes(b)) some.push(b);
+  }
+  return some;
+}
+/** What stands on a box, and the first that is in front of it in its grid. What is in front of that holds that in, and so this one too. */
+function firstOn(grid, p) {
+  const { hold: { x: X, y: Y }, cells } = grid;
+  const some = new Set(boxesIn(grid, [p.x, p.x + p.dx], [p.y, p.y + p.dy], [p.z + p.dz, p.z + p.dz + 1]));
+  for (let z = p.z; z < p.z + p.dz; z += 1) for (let x = p.x; x < p.x + p.dx; x += 1) for (let y = p.y + p.dy; y < Y; y += 1) {
+    const b = cells[(z * Y + y) * X + x];
+    if (b) { some.add(b); break; }
+  }
+  return some;
+}
+/** Whether something that stays has a cell at `x`, beside the box `b`. */
+function staysAt({ hold: { x: X, y: Y }, cells }, going, b, x) {
+  if (x < 0 || x >= X) return false;
+  for (let z = b.z; z < b.z + b.dz; z += 1) for (let y = b.y; y < b.y + b.dy; y += 1) { const o = cells[(z * Y + y) * X + x]; if (o && !going.has(o)) return true; }
+  return false;
+}
+/**
+ * Which of the boxes `going` can't come out while the others stay, as cargo on two opposite sides locks them, though nothing that stays
+ * is on them or in front: [{ box, left, right }], with what stays on each side. The rest comes out from the edges inwards.
+ */
+function lockedIn(grids, going, holdOf) {
+  const found = [];
+  for (const grid of grids.values()) {
+    const own = [...grid.boxes].filter((b) => going.has(b));
+    const outside = (grid.hold.near ?? []).flatMap((index) => [...grids.get(index)?.boxes ?? []].filter((b) => !going.has(b)));
+    if (!own.length || (own.length === grid.boxes.size && !outside.length)) continue;
+    // Only a row with something that stays at both of its ends is locked. Looked for first, as it is rare and this is asked for each place tried.
+    if (!outside.length && ![-1, 1].every((way) => own.some((b) => staysAt(grid, going, b, way < 0 ? b.x - 1 : b.x + b.dx)))) continue;
+    const about = new Map(own.map((b) => {
+      const beside = outside.length ? besideOf(b, outside, holdOf, (o) => meet(o.z, o.dz, b.z, b.dz)) : [[], []];
+      const [left, right] = [[b.x - 1, b.x], [b.x + b.dx, b.x + b.dx + 1]].map((x, k) => {
+        const side = boxesIn(grid, x, [b.y, b.y + b.dy], [b.z, b.z + b.dz]);
+        return { go: side.filter((o) => going.has(o)), stay: [...side.filter((o) => !going.has(o)), ...beside[k]] };
+      });
+      return [b, { left, right }];
+    }));
+    if (outside.length && !['left', 'right'].every((k) => own.some((b) => about.get(b)[k].stay.length))) continue;
+    const frees = new Map(own.map((b) => [b, []])); // For each box, those it is in the way of, and which count of theirs it is part of.
+    for (const [b, a] of about) {
+      const first = [...firstOn(grid, b)].filter((o) => going.has(o));
+      a.counts = [a.left.go.length + a.left.stay.length, a.right.go.length + a.right.stay.length, first.length];
+      [a.left.go, a.right.go, first].forEach((list, k) => { for (const o of list) frees.get(o).push([b, k]); });
+    }
+    const isFree = (b) => { const [left, right, first] = about.get(b).counts; return first === 0 && (left === 0 || right === 0); };
+    const gone = new Set();
+    const open = own.filter(isFree);
+    while (open.length) {
+      const b = open.pop();
+      if (gone.has(b)) continue;
+      gone.add(b);
+      for (const [o, k] of frees.get(b)) { about.get(o).counts[k] -= 1; if (!gone.has(o) && isFree(o)) open.push(o); }
+    }
+    for (const box of own) if (!gone.has(box)) found.push({ box, left: about.get(box).left.stay, right: about.get(box).right.stay });
+  }
+  return found;
 }
 
 /** Whether two boxes are in the same place. */
@@ -182,27 +334,164 @@ function stands(boxes, others) {
     ? Math.max(0, Math.min(p.x + p.dx, b.x + b.dx) - Math.max(p.x, b.x)) * Math.max(0, Math.min(p.y + p.dy, b.y + b.dy) - Math.max(p.y, b.y)) : 0), 0) === b.dx * b.dy);
 }
 
-/** What has to be moved to get the boxes of `units` out: [{ unit, boxes: { size: count }, of: [unit] }]. */
-function inTheWay(all, units, holdOf) {
-  const wanted = all.filter((b) => units.includes(b.unit));
-  const rest = all.filter((b) => !units.includes(b.unit));
+/**
+ * Adds to `going`, a map of the boxes that come out to the load each comes out for, what else has to: what is in the way of those in `open`, and what
+ * locks any of them. `grids`: boxGrids of all. `took(box, unit, beside)` hears of each, `beside` if it only locks one, with other cargo on its other side.
+ */
+function makeWay(grids, going, open, holdOf, took) {
+  /** What is directly in the way of a box, also in the grids between it and the ramp. */
+  const holdersOf = (p) => {
+    const grid = grids.get(p.hold);
+    const some = firstOn(grid, p);
+    for (const o of grids.values()) if (o.row === p.row && o !== grid && isBefore(o.hold, grid.hold)) for (const q of o.boxes) if (holdsIn(q, p, holdOf)) some.add(q);
+    return some;
+  };
+  const take = (q, of, beside) => {
+    if (going.has(q)) return;
+    going.set(q, of);
+    open.push(q);
+    took(q, of, beside);
+  };
+  for (;;) {
+    // What holds in a box that has to be moved has to be moved as well.
+    while (open.length) {
+      const p = open.pop();
+      for (const q of holdersOf(p)) take(q, going.get(p), false);
+    }
+    // Then what is locked from both sides: the lighter side has to go, with what stands on it or in front.
+    let best = null;
+    const tried = new Set();
+    for (const { box, left, right } of lockedIn(grids, going, holdOf)) for (const side of [left, right]) {
+      if (!side.length || tried.has(side[0])) continue;
+      if (side.length === 1) tried.add(side[0]);
+      const moving = new Set(side);
+      let scu = 0;
+      for (const p of moving) {
+        scu += p.size;
+        if (best && scu >= best.scu) break;
+        for (const q of holdersOf(p)) if (!going.has(q)) moving.add(q);
+      }
+      if (!best || scu < best.scu) best = { side, scu, of: going.get(box) };
+    }
+    if (!best) return;
+    for (const q of best.side) take(q, best.of, true);
+  }
+}
+/**
+ * What has to be moved to get the boxes of `units` out: [{ unit, boxes: { size: count }, of: [unit], beside }], `beside` if some of them only lock
+ * it from one side, with other cargo on the other. `taken`: a set to put those boxes in.
+ */
+function inTheWay(all, units, holdOf, taken = new Set()) {
   const found = [];
-  // What holds in a box that has to be moved has to be moved as well.
-  const open = wanted.map((b) => [b, b.unit]);
-  const left = new Set(rest);
-  while (open.length && left.size) {
-    const [p, of] = open.pop();
-    for (const q of left) {
-      if (!holdsIn(q, p, holdOf)) continue;
-      left.delete(q);
-      open.push([q, of]);
+  const going = new Map(all.filter((b) => units.includes(b.unit)).map((b) => [b, b.unit]));
+  makeWay(boxGrids(all, holdOf), going, [...going.keys()], holdOf, (q, of, beside) => {
+    taken.add(q);
+    let entry = found.find((f) => f.unit === q.unit);
+    if (!entry) found.push(entry = { unit: q.unit, boxes: {}, of: [] });
+    entry.boxes[q.size] = (entry.boxes[q.size] ?? 0) + 1;
+    if (!entry.of.includes(of)) entry.of.push(of);
+    if (beside) entry.beside = true;
+  });
+  return found;
+}
+
+/** Those of the boxes on board that stand in their places by now, and do not wait outside for one of the boxes `coming` that they will stand on. */
+function inPlaceOf(boxes, coming) {
+  const base = [...coming];
+  return [...boxes].sort((a, b) => a.z - b.z).filter((q) => {
+    if (q.z === 0 || !base.some((p) => p.hold === q.hold && p.z + p.dz === q.z && meet(p.x, p.dx, q.x, q.dx) && meet(p.y, p.dy, q.y, q.dy))) return true;
+    base.push(q);
+    return false;
+  });
+}
+/** Whether the box `q` stands in the way of `p` going in: nearer the way out, and higher than the floor of its place. */
+function bars(q, p, holdOf) {
+  if (q.row !== p.row) return false;
+  if (q.hold === p.hold) return q.y >= p.y + p.dy && q.z + q.dz > p.z && meet(q.x, q.dx, p.x, p.dx);
+  const [near, far] = [holdOf.get(q.hold), holdOf.get(p.hold)];
+  return isBefore(near, far) && Math.min(near.left + (q.x + q.dx) * CELL, far.left + (p.x + p.dx) * CELL) - Math.max(near.left + q.x * CELL, far.left + p.x * CELL) > HALF_CELL;
+}
+/**
+ * What has to be taken out for a while so that the boxes `own` can go in where `others` are on board: [{ unit, boxes: { size: count } }]. That is
+ * what stands in front of their places, and the lighter side of a gap that is too deep. `going` and `grids`: what is out already, and boxGrids of the others.
+ */
+function clearFor(own, others, holdOf, going = new Map(), grids = boxGrids(others, holdOf)) {
+  const found = [];
+  const out = (boxes, of) => {
+    const open = [];
+    const took = (q) => {
       let entry = found.find((f) => f.unit === q.unit);
-      if (!entry) found.push(entry = { unit: q.unit, boxes: {}, of: [] });
+      if (!entry) found.push(entry = { unit: q.unit, boxes: {} });
       entry.boxes[q.size] = (entry.boxes[q.size] ?? 0) + 1;
-      if (!entry.of.includes(of)) entry.of.push(of);
+    };
+    for (const q of boxes) if (!going.has(q)) { going.set(q, of); open.push(q); took(q); }
+    if (open.length) makeWay(grids, going, open, holdOf, took);
+  };
+  for (const p of own) {
+    out(others.filter((q) => bars(q, p, holdOf)), p.unit);
+    for (;;) {
+      const shut = oppositeOf(gapSides(p, others.filter((q) => !going.has(q)), holdOf));
+      if (!shut) break;
+      out(scuOf(shut[1]) < scuOf(shut[0]) ? shut[1] : shut[0], p.unit);
     }
   }
   return found;
+}
+
+/**
+ * Puts boxes into any place left that is level, also where other cargo has to be taken out first and put back: for what finds no place otherwise. The
+ * place with the least to move goes first. `there`: what is on board, `fresh`: what is loaded with it. { boxes: [box], left: [{ unit, boxes }] }
+ */
+function squeezeIn(rows, there, fresh, loads, leaves) {
+  const holdOf = new Map(rows.flatMap((row) => row.holds.map((h) => [h.index, h])));
+  const [going, grids] = [new Map(), boxGrids(there, holdOf)];
+  const added = [];
+  const tops = new Map([...holdOf.values()].map((h) => [h.index, new Int16Array(h.x * h.y)]));
+  const raise = (b) => { const [top, X] = [tops.get(b.hold), holdOf.get(b.hold).x]; for (let y = b.y; y < b.y + b.dy; y += 1) for (let x = b.x; x < b.x + b.dx; x += 1) top[y * X + x] = Math.max(top[y * X + x], b.z + b.dz); };
+  for (const b of [...there, ...fresh]) raise(b);
+  const left = loads.map(({ unit, boxes }) => ({ unit, boxes: { ...boxes } }));
+  /** The SCU to move for a box there, now or at a later stop, and a little for what has to wait for it at this one. */
+  const workFor = (p, near, least) => {
+    let scu = 0;
+    for (const q of near) {
+      if (scu >= least) return scu;
+      if (bars(q, p, holdOf)) scu += going.has(q) ? 0 : fresh.includes(q) || added.includes(q) ? q.size / 1000 : q.size;
+      if (leaves(q.unit) < leaves(p.unit) ? holdsIn(p, q, holdOf) : leaves(q.unit) > leaves(p.unit) && holdsIn(q, p, holdOf)) scu += q.size;
+    }
+    const shut = scu < least && oppositeOf(gapSides(p, near.filter((q) => !going.has(q)), holdOf));
+    return shut ? scu + Math.min(...shut.map(scuOf)) : scu;
+  };
+  for (const size of [...new Set(left.flatMap((l) => Object.keys(l.boxes)))].map(Number).sort((a, b) => b - a)) {
+    const [l, w, dz] = BOX_CELLS[size];
+    for (const { unit, boxes } of left) while (boxes[size] > 0) {
+      globalThis.breathe?.(); // See planner.js.
+      let best = null;
+      for (const [row, { holds, near: beside = [] }] of rows.entries()) {
+        const near = [...there, ...fresh, ...added].filter((b) => b.row === row || beside.includes(b.row));
+        for (const hold of holds) for (const [dx, dy] of size <= hold.max_box ? (l === w ? [[w, l]] : [[w, l], [l, w]]) : []) {
+          const top = tops.get(hold.index);
+          for (let y = 0; y + dy <= hold.y; y += 1) for (let x = 0; x + dx <= hold.x; x += 1) {
+            const z = top[y * hold.x + x];
+            let level = z + dz <= hold.z;
+            for (let k = y; level && k < y + dy; k += 1) for (let i = x; i < x + dx; i += 1) if (top[k * hold.x + i] !== z) { level = false; break; }
+            if (!level) continue;
+            const place = { unit, row, hold: hold.index, size, x, y, z, dx, dy, dz };
+            const work = workFor(place, near, best?.work ?? Infinity);
+            if (!best || work < best.work) best = { place, work };
+          }
+        }
+      }
+      if (!best) break;
+      const { place } = best;
+      const high = Math.min(boxes[size], Math.floor((holdOf.get(place.hold).z - place.z) / dz));
+      const own = Array.from({ length: high }, (_, k) => ({ ...place, z: place.z + k * dz }));
+      clearFor(own, there, holdOf, going, grids);
+      own.forEach(raise);
+      added.push(...own);
+      boxes[size] -= high;
+    }
+  }
+  return { boxes: added, left };
 }
 
 /**
@@ -210,12 +499,13 @@ function inTheWay(all, units, holdOf) {
  * { placed: [box], left }. `loads` and `left`: [{ unit, boxes: { size: count } }], more than one only if they leave together. A box stands level on the grid or on others, and nothing on board may
  * be in its way in. `share`: also beside and on top of other loads there, 'stop' for those that leave at the same stop,
  * 'all' for any but those that leave earlier, or 'any'. `kin`: whether two loads are one contract's for one stop. Those
- * need not be kept apart, so one fills up what another left free.
+ * need not be kept apart, so one fills up what another left free. No box goes in between two stacks deeper than `depth`. `added`: what
+ * goes in with these loads, which does not count for that, as all of them can go in layer by layer. `shut` in the result: whether a place was left out for it.
  */
-function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin }, rows) {
+function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin, added = [], depth = GAP_DEPTH }, rows) {
   const { x: X, y: Y, z: Z } = hold;
   const last = leaves(loads[0].unit);
-  const nothing = { placed: [], left: loads };
+  const nothing = { placed: [], left: loads, shut: false };
   const front = new Int16Array(X * (Y + 1)); // The tallest of what is there already, from this cell to the ramp.
   for (const near of rows[row].holds) {
     const there = byHold.get(near.index);
@@ -232,8 +522,10 @@ function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin }, r
   const barred = new Uint8Array(X * Y);
   let start = 0;
   let used = 0;
+  let tallest = 0;
   for (const b of byHold.get(hold.index) ?? []) {
     used += b.size;
+    tallest = Math.max(tallest, b.z + b.dz);
     const apart = !share || (share === 'stop' && leaves(b.unit) !== last);
     if (apart && !loads.every((l) => kin(l.unit, b.unit)) && meet(b.x, b.dx, x0, width)) start = Math.max(start, b.y + b.dy);
     const early = share !== 'any' && leaves(b.unit) < last;
@@ -248,6 +540,28 @@ function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin }, r
   if (start >= Y || used >= X * Y * Z) return nothing;
   for (let y = Y - 1; y >= 0; y -= 1) for (let x = 0; x < X; x += 1) front[y * X + x] = Math.max(height[y * X + x], front[(y + 1) * X + x]);
 
+  // What is nearer the way out is never higher than its floor, so only the stacks left and right count.
+  const old = (index) => (byHold.get(index) ?? []).filter((b) => !added.includes(b));
+  const outside = (hold.near ?? []).flatMap(old);
+  const top = Math.max(tallest, highest(outside));
+  // How high it is there without `added`. If some of those are in this grid, only made if a place asks for it.
+  let stacks = top > depth && !added.some((b) => b.hold === hold.index) ? height.slice() : null;
+  let shutOut = false;
+  const isBetween = (x, y, z, dx, dy) => {
+    if (top <= z + depth) return false;
+    if (outside.length) return oppositeOf(gapSides({ hold: hold.index, x, y, z, dx, dy }, [...old(hold.index), ...outside], holdOf, depth)) !== null;
+    if (x === 0 || x + dx === X) return false;
+    if (!stacks) {
+      stacks = new Int16Array(X * Y);
+      for (const b of old(hold.index)) for (let k = b.y; k < b.y + b.dy; k += 1) for (let i = b.x; i < b.x + b.dx; i += 1) stacks[k * X + i] = Math.max(stacks[k * X + i], b.z + b.dz);
+    }
+    let [left, right] = [0, 0];
+    for (let k = y; k < y + dy; k += 1) {
+      left = Math.max(left, stacks[k * X + x - 1]);
+      right = Math.max(right, stacks[k * X + x + dx]);
+    }
+    return Math.min(left, right) > z + depth;
+  };
   /** How high a box would stand there, or -1 if it cannot. */
   const level = (x, y, dx, dy, dz) => {
     const z = height[y * X + x];
@@ -256,9 +570,11 @@ function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin }, r
       if (front[(y + dy) * X + i] > z) return -1;
       for (let k = y; k < y + dy; k += 1) if (height[k * X + i] !== z || barred[k * X + i]) return -1;
     }
+    if (isBetween(x, y, z, dx, dy)) { shutOut = true; return -1; }
     return z;
   };
   const placed = [];
+  const holdOf = outside.length ? new Map(rows.flatMap((r) => r.holds.map((h) => [h.index, h]))) : null;
   const left = loads.map(({ unit }) => ({ unit, boxes: {} }));
   for (const size of [...new Set(loads.flatMap(({ boxes }) => Object.keys(boxes)))].map(Number).sort((a, b) => b - a)) {
     const [l, w, dz] = BOX_CELLS[size];
@@ -286,15 +602,22 @@ function fillPart(row, hold, byHold, { loads, leaves, x0, width, share, kin }, r
       for (let y = best.y; y < best.y + best.dy; y += 1) for (let x = best.x; x < best.x + best.dx; x += 1) height[y * X + x] = best.z + high * dz;
     }
   }
-  return { placed, left };
+  return { placed, left, shut: shutOut };
 }
 
 /**
  * Puts loads that leave together into the row `first`, then into the others if it is full: { boxes: [box], full, parts }, `full` if there was no room for all. `at`: the
  * grid of that row to begin with, else the furthest from the ramp that can be reached. `part`: { x0, width } in it, which has to take some.
- * `halves`: what does not fit there goes into wide grids one side at a time.
+ * `halves`: what does not fit there goes into wide grids one side at a time. In between two stacks, where a box is locked at once, only if there is no room
+ * for all without: `between` in the result.
  */
-function putInto(rows, all, loads, first, at = null, { part = null, halves = false, share = '', leaves = () => 0, kin = () => false } = {}) {
+function putInto(rows, all, loads, first, at = null, how = {}) {
+  const free = putOnce(rows, all, loads, first, at, how, 0);
+  if (!free.shut || !(free.full || !free.boxes.length)) return free;
+  const put = putOnce(rows, all, loads, first, at, how, GAP_DEPTH);
+  return scuOf(put.boxes) > scuOf(free.boxes) ? { ...put, between: true } : free;
+}
+function putOnce(rows, all, loads, first, at, { part = null, halves = false, share = '', leaves = () => 0, kin = () => false }, depth) {
   const added = [];
   const byHold = new Map();
   const note = (b) => { if (byHold.has(b.hold)) byHold.get(b.hold).push(b); else byHold.set(b.hold, [b]); };
@@ -302,16 +625,18 @@ function putInto(rows, all, loads, first, at = null, { part = null, halves = fal
   let left = loads;
   const done = () => left.every((l) => boxCount(l.boxes) === 0);
   let parts = 0;
+  let shut = false;
   for (const r of [first, ...(rows[first].next ?? rows.keys())].filter((r, i) => i === 0 || r !== first)) {
     const { holds } = rows[r];
     const start = r === first ? holds.find((h) => h.index === at) : null;
     const tries = (start ? [start, ...holds.filter((h) => h !== start && h.rank >= start.rank)] : holds).flatMap((hold) => (halves ? halvesOf(hold) : [{ x0: 0, width: hold.x }]).map((p) => [hold, p.x0, p.width]));
     if (start && part) tries.unshift([start, part.x0, part.width]);
     for (const [hold, x0, width] of tries) {
-      if (done()) return { boxes: added, full: false, parts };
-      const put = fillPart(r, hold, byHold, { loads: left, leaves, x0, width, share, kin }, rows);
+      if (done()) return { boxes: added, full: false, parts, shut };
+      const put = fillPart(r, hold, byHold, { loads: left, leaves, x0, width, share, kin, added, depth }, rows);
+      shut ||= put.shut;
       if (!put.placed.length) {
-        if (part && !added.length) return { boxes: added, full: true, parts }; // Not from there.
+        if (part && !added.length) return { boxes: added, full: true, parts, shut }; // Not from there.
         continue;
       }
       added.push(...put.placed);
@@ -320,45 +645,129 @@ function putInto(rows, all, loads, first, at = null, { part = null, halves = fal
       parts += 1;
     }
   }
-  return { boxes: added, full: !done(), parts };
+  return { boxes: added, full: !done(), parts, shut };
 }
 
 /**
  * Boxes after others have left: what stood on those is straight below, on whatever is left there.
- * `firm`: whether all that came down is held up everywhere, and not over an edge. `soon`: boxes still to be
+ * `firm`: whether all that came down is held up everywhere, and not over an edge. `hang`: the boxes that are not. `meant`: boxes still to be
  * loaded, in their places: what will stand on those stays where it is.
  */
-function comeDown(boxes, soon = []) {
-  const down = [];
-  let firm = true;
+function comeDown(boxes, meant = []) {
+  const [down, hang] = [[], []];
+  // A place meant for cargo still to come may be taken by now: it holds nothing up then.
+  const taken = (p) => boxes.some((q) => p.hold === q.hold && meet(p.x, p.dx, q.x, q.dx) && meet(p.y, p.dy, q.y, q.dy) && meet(p.z, p.dz, q.z, q.dz));
+  const soon = meant.filter((p) => !taken(p));
   for (const b of [...boxes].sort((p, q) => p.z - q.z)) {
     const below = (p) => p.hold === b.hold && p.z + p.dz <= b.z && meet(p.x, p.dx, b.x, b.dx) && meet(p.y, p.dy, b.y, b.dy);
     const under = down.filter(below);
     const over = (p) => (Math.min(p.x + p.dx, b.x + b.dx) - Math.max(p.x, b.x)) * (Math.min(p.y + p.dy, b.y + b.dy) - Math.max(p.y, b.y));
     const heldAt = (z, list) => list.reduce((sum, p) => sum + (p.z + p.dz === z ? over(p) : 0), 0) === b.dx * b.dy;
     const z = soon.length && heldAt(b.z, [...under, ...soon.filter(below)]) ? b.z : Math.max(0, ...under.map((p) => p.z + p.dz));
-    if (z > 0 && !heldAt(z, [...under, ...soon.filter(below)])) firm = false;
+    if (z > 0 && !heldAt(z, [...under, ...soon.filter(below)])) hang.push(b);
     down.push(z === b.z ? b : { ...b, z });
   }
-  return { boxes: down, firm };
+  return { boxes: down, firm: !hang.length, hang };
+}
+/**
+ * The same, but what would be left over an edge goes to another place that is level, if there is one. `keepFree`: boxes still to
+ * come, in the places meant for them: those stay free, and at best also what is above and below them.
+ */
+function comeDownLevel(rows, boxes, leaves, soon = [], keepFree = []) {
+  const down = comeDown(boxes, soon);
+  if (down.firm) return down;
+  const hang = new Set();
+  let rest = down;
+  // Without those, others come further down, or lose their hold as well.
+  while (!rest.firm) {
+    for (const b of rest.hang) hang.add(b);
+    rest = comeDown(boxes.filter((b) => !hang.has(b)), soon);
+  }
+  const wanted = new Map();
+  for (const { unit, size } of hang) wanted.set(unit, { ...wanted.get(unit), [size]: (wanted.get(unit)?.[size] ?? 0) + 1 });
+  const loads = [...wanted].map(([unit, list]) => ({ unit, boxes: list }));
+  const high = new Map(rows.flatMap((row) => row.holds.map((h) => [h.index, h.z])));
+  for (const free of keepFree.length ? [keepFree.map((b) => ({ ...b, z: 0, dz: high.get(b.hold) })), keepFree] : [[]]) {
+    const { boxes: again, left } = squeezeIn(rows, [...rest.boxes, ...free], [], loads, leaves);
+    const all = [...rest.boxes, ...again];
+    // Not on a box that is not there yet, either.
+    if (left.every((l) => boxCount(l.boxes) === 0) && comeDown(all, soon).boxes.every((b) => all.includes(b))) return { boxes: all, firm: true, hang: [] };
+  }
+  return down;
 }
 
 /** Parts of a grid as counted from the side it is filled from. */
 const fromSide = (hold, parts) => (hold.flip ? parts.map(({ x0, width }) => ({ x0: hold.x - x0 - width, width })) : parts);
 /**
  * The boxes for a part of a load, `wanted` as { size: count }, out of the places `planned` for all of it: those that go in
- * first. Null if there are not enough, or if they could not stand there without the rest. `aboard`: the boxes on board.
+ * first, and leave the least of the other places between two stacks. Null if there are not enough, or if they could not stand there
+ * without the rest, or not be put there. `aboard`: the boxes on board. Gives { found, shut }, `shut` if one of them is in the way to places for the rest: with
+ * less behind it than planned, it stands in front of free room.
  */
 function firstOf(planned, wanted, aboard, rows) {
   const holds = rows.flatMap((row) => row.holds);
   const nth = new Map([...new Set(planned.map((b) => b.hold))].map((hold, i) => [hold, i]));
   const inwards = (b) => (holds.find((h) => h.index === b.hold).flip ? -b.x - b.dx : b.x);
-  const left = { ...wanted };
-  const found = [...planned].sort((a, b) => nth.get(a.hold) - nth.get(b.hold) || a.y - b.y || inwards(a) - inwards(b) || a.z - b.z).filter((b) => left[b.size] > 0 && (left[b.size] -= 1) >= 0);
-  if (boxCount(left) > 0) return null;
-  const all = [...aboard, ...found];
-  const { boxes, firm } = comeDown(all);
-  return firm && !collide(all) && boxes.every((b) => all.includes(b)) ? found : null;
+  const holdOf = new Map(holds.map((h) => [h.index, h]));
+  // Stack by stack from either side, or layer by layer, of those about as far in.
+  const long = Math.max(...planned.map((b) => b.dy));
+  const from = Math.min(...planned.map((b) => b.y));
+  const band = (b) => Math.floor((b.y - from) / long);
+  const orders = [(a, b) => a.y - b.y || inwards(a) - inwards(b) || a.z - b.z, (a, b) => band(a) - band(b) || inwards(a) - inwards(b) || a.y - b.y || a.z - b.z,
+    (a, b) => band(a) - band(b) || inwards(b) - inwards(a) || a.y - b.y || a.z - b.z, (a, b) => band(a) - band(b) || a.z - b.z || a.y - b.y || inwards(a) - inwards(b)];
+  let best = null;
+  for (const order of orders) {
+    const left = { ...wanted };
+    const found = [...planned].sort((a, b) => nth.get(a.hold) - nth.get(b.hold) || order(a, b)).filter((b) => left[b.size] > 0 && (left[b.size] -= 1) >= 0);
+    if (boxCount(left) > 0) return null;
+    const all = [...aboard, ...found];
+    const { boxes, firm } = comeDown(all);
+    if (!firm || collide(all) || !boxes.every((b) => all.includes(b)) || found.some((b) => tooDeep(b, aboard, holdOf))) continue;
+    const later = planned.filter((b) => !found.includes(b));
+    const shut = scuOf(later.filter((b) => found.some((q) => bars(q, b, holdOf))));
+    const lost = (scuOf(later.filter((b) => tooDeep(b, all, holdOf))) + shut) * 10 + scuOf([...later.filter((b) => oppositeOf(gapSides(b, all, holdOf, 0))), ...found.filter((b) => oppositeOf(gapSides(b, aboard, holdOf, 0)))]) + lostRoom(all, holds) / 1000;
+    if (!best || lost < best.lost) best = { found, lost, shut: shut > 0 };
+    if (!lost) break;
+  }
+  return best;
+}
+/** The room, in SCU, in and above places too deep between two stacks for large boxes, which are 2 cells wide: nothing goes there until one of them is lower. */
+function lostRoom(boxes, holds) {
+  let lost = 0;
+  for (const { index, x: X, y: Y, z: Z } of holds) {
+    const own = boxes.filter((b) => b.hold === index);
+    if (highest(own) <= GAP_DEPTH) continue;
+    const height = new Int16Array(X * Y);
+    for (const b of own) for (let y = b.y; y < b.y + b.dy; y += 1) for (let x = b.x; x < b.x + b.dx; x += 1) height[y * X + x] = Math.max(height[y * X + x], b.z + b.dz);
+    for (let y = 0; y < Y; y += 1) for (let x = 1; x < X - 1; x += 1) for (const wide of [1, 2]) {
+      if (x + wide >= X) continue;
+      const floor = Math.max(height[y * X + x], height[y * X + x + wide - 1]);
+      if (Math.min(height[y * X + x - 1], height[y * X + x + wide]) > floor + GAP_DEPTH) { lost += wide * (Z - floor); break; }
+    }
+  }
+  return lost;
+}
+
+/** The SCU of large boxes, 2 cells wide and `long` cells long, that still find a level place with a free way in. Small boxes on the floor or at the ramp leave fewer. */
+function largeRoom(boxes, holds, long) {
+  let room = 0;
+  for (const { index, x: X, y: Y, z: Z } of holds) {
+    const top = new Int16Array(X * (Y + 1));
+    for (const b of boxes) if (b.hold === index) for (let y = b.y; y < b.y + b.dy; y += 1) for (let x = b.x; x < b.x + b.dx; x += 1) top[y * X + x] = Math.max(top[y * X + x], b.z + b.dz);
+    const front = top.slice(); // The tallest from each cell to the ramp.
+    for (let y = Y - 1; y >= 0; y -= 1) for (let x = 0; x < X; x += 1) front[y * X + x] = Math.max(front[y * X + x], front[(y + 1) * X + x]);
+    for (let y = 0; y + long <= Y; y += 1) for (let x = 0; x + 2 <= X; x += 1) {
+      const z = top[y * X + x];
+      const high = Math.floor((Z - z) / 2);
+      if (high < 1 || front[y * X + x] > z || front[y * X + x + 1] > z) continue;
+      let level = true;
+      for (let k = y; level && k < y + long; k += 1) if (top[k * X + x] !== z || top[k * X + x + 1] !== z) level = false;
+      if (!level) continue;
+      room += high * 4 * long;
+      for (let k = y; k < y + long; k += 1) top[k * X + x] = top[k * X + x + 1] = Z;
+    }
+  }
+  return room;
 }
 
 /** A wide grid in two, side by side. Large boxes are two cells wide. */
@@ -383,6 +792,18 @@ function narrowParts(hold) {
 /** What opening an empty bay counts for while cargo for the same stop stands in another: a free bay is worth keeping for
  *  contracts still to be taken on the way. Far less than moving a box. */
 const NEW_BAY_COST = 0.02;
+/** And away from the same goods for the same stop: what goes together there is easier to find together. Less than any box to move. */
+const OTHER_GOODS_COST = 0.01;
+/** And in an inner grid with an outer one in front of it (`depth`, see ownGrids in ships.js), if it leaves first, or in the outer one, if it leaves last. */
+const OTHER_DEPTH_COST = 0.002;
+/** And for a hold full of places too deep between two stacks while more cargo is still to come. */
+const LOST_ROOM_COST = 0.05;
+/** And for floor that small boxes take from large ones still to come, so that they go on top or into leftover strips. */
+const LARGE_ROOM_COST = 0.05;
+/** And for a load that touches cargo for an earlier stop: what stands on both sides of that locks it. */
+const EARLIER_COST = 0.01;
+/** And for a load with boxes that go in between two stacks, where they are locked at once. */
+const BETWEEN_COST = 0.1;
 /** What a pair of loads that look alike and are not apart counts for, in SCU to move. */
 const MIXED_COST = 0.9;
 /** Ways to plan, from the simplest to load to the hardest. A later one is used only if it saves moving cargo. */
@@ -397,6 +818,7 @@ const LAST_WAYS = [{ width: 'full', group: true, share: 'any' }, { width: 'narro
  * - `units`: { id: { boxes, scu, look, kin } }, `look` being the goods: boxes with the same can't be told apart. `kin`: the same for loads of one contract for one drop-off. `stops`: the route, each { load: [id], unload: [id] }.
  * - `aboard`: the boxes on board before the first stop. `fixed`: { id: [box] }, where loads go that were
  *   planned together with something on board: that plan is kept while the ship is being loaded, unless another now has less to move.
+ * - `outside`: the loads on board that may not be in their places yet up to the stop `until`, as they came up where the ship is now.
  * Returns { moved, moves, mixed, steps: [{ before, after, load: [{ unit, row, hold, behind, among }], blocks: [{ unit, boxes, of }] }] }:
  * `moved` in SCU and `moves` in boxes; `mixed` how many pairs of loads that look alike, but leave at different stops, are not apart; `load` in the order to load, `behind` the unit it goes in front of or null, `among` the units it shares a
  * place with, and `blocks` the boxes in the way `of` units to be unloaded, `lower` if some of them go back lower. Or null if the deck finds no way to fit them.
@@ -408,27 +830,38 @@ function planStowage(input) {
     const free = planStowage({ ...input, fixed: undefined });
     return kept && (!free || free.moved >= kept.moved) ? kept : free;
   }
+  // The same goods together, if there is nothing to move or to mix up then. A hold too full for that needs all its room for what is still to come.
+  const together = bestWay(input, true);
+  if (together?.moved === 0 && together.mixed === 0) return together;
+  const plain = bestWay(input, false);
+  if (together && (!plain || (together.moved - plain.moved || together.mixed - plain.mixed) < 0)) return together;
+  if (plain) return plain;
+  let best = null;
+  for (const way of LAST_WAYS) {
+    const plan = planOneWay(input, { ...way, together: false });
+    if (plan && (!best || plan.moved < best.moved || (plan.moved === best.moved && plan.mixed < best.mixed))) best = plan;
+  }
+  return best;
+}
+/** The best plan of all WAYS, with the same goods `together` or not, or null. */
+function bestWay(input, together) {
   let best = null;
   const better = (plan) => plan && (!best || plan.moved < best.moved || (plan.moved === best.moved && plan.mixed < best.mixed));
   let deeper = false;
   const many = Object.values(input.units).reduce((sum, u) => sum + boxCount(u.boxes), 0) > 150; // It would stall the window.
   for (const way of [...WAYS, DEEP_WAY]) {
     if (way === DEEP_WAY && (!deeper || many)) break;
-    const plan = planOneWay(input, way);
+    const plan = planOneWay(input, { ...way, together });
     if (better(plan)) best = plan;
     if (best?.moved === 0 && best.mixed === 0) break;
     if (plan && way.width === DEEP_WAY.width && way.group && !way.share) deeper = true;
-  }
-  for (const way of best ? [] : LAST_WAYS) {
-    const plan = planOneWay(input, way);
-    if (better(plan)) best = plan;
   }
   return best;
 }
 /**
  * The plan for loads that do not all fit, so for which planStowage finds none: what has no place is left out, and the plan goes on without it.
  * { plan, loose: { id: { size: count } } }, `loose` being the boxes without a place. A load with none in place is in no step.
- * Null if not even what is on board can be planned.
+ * There always is one: only what has no place at all is left out, and what has to be moved for the rest is in the plan.
  */
 function planPartly(input) {
   const units = { ...input.units };
@@ -444,7 +877,7 @@ function planPartly(input) {
   };
   for (let from = 0; ;) {
     const loads = stops.flatMap((s, i) => (i >= from && s.load.length ? [i] : []));
-    if (from > 0) loads.push(stops.length); // All of it: known not to fit at first.
+    if (from > 0 || !loads.length) loads.push(stops.length); // All of it: known not to fit at first.
     // The first stop where something finds no place.
     let best = null;
     for (let [low, high] = [0, loads.length - 1]; low <= high;) {
@@ -455,7 +888,17 @@ function planPartly(input) {
       const plan = planStowage(from > 0 ? { ...some, fixed: undefined, kept: some.fixed } : some);
       if (plan) { best = { plan, at }; low = k + 1; } else high = k - 1;
     }
-    if (!best) return null;
+    if (!best) {
+      // The places found before do not go together after all. Then the last of those loads is left out, so that there is a plan for the rest.
+      const last = stops.findLastIndex((s, i) => i < from && s.load.length);
+      if (last < 0) return null; // Never so: what is on board can stay as it is.
+      for (const id of [...stops[last].load]) {
+        loose[id] = { ...input.units[id].boxes };
+        delete fixed[id];
+        for (const s of stops) for (const list of [s.load, s.unload]) if (list.includes(id)) list.splice(list.indexOf(id), 1);
+      }
+      continue;
+    }
     if (best.at === stops.length) return { plan: best.plan, loose };
     const { at } = best;
     const { plan, put, left } = roomiest(until(at), best.plan, at, stops, units, from > 0);
@@ -510,21 +953,25 @@ function roomiest(input, first, at, stops, units, keep) {
     return { plan, put, left, room, cost: plan.moved + blocks + Object.values(left).reduce((sum, boxes) => sum + boxScu(boxes), 0) };
   };
   let best = fill(first);
-  for (const fixed of keep ? [input.fixed] : Object.keys(input.fixed).length ? [input.fixed, {}] : [{}]) {
+  search: for (const fixed of keep ? [input.fixed] : Object.keys(input.fixed).length ? [input.fixed, {}] : [{}]) {
     for (const way of WAYS) {
-      if (best.cost === 0) return best;
-      const plan = planOneWay({ ...input, kept: fixed }, way);
+      if (best.cost === 0) break search;
+      const plan = planOneWay({ ...input, kept: fixed }, { ...way, together: false });
       const made = plan && fill(plan);
       if (made && (made.cost < best.cost || (made.cost === best.cost && (made.room > best.room || (made.room === best.room && plan.mixed < best.plan.mixed))))) best = made;
     }
   }
-  return best;
+  // Then the rest wherever there is still a place, though something has to be taken out first and put back.
+  const isOutside = (b) => at <= (input.until ?? -1) && input.outside.includes(b.unit);
+  const { after } = best.plan.steps[at];
+  const { boxes, left } = squeezeIn(input.rows, after.filter((b) => !isOutside(b)), [...after.filter(isOutside), ...best.put], Object.entries(best.left).map(([unit, b]) => ({ unit, boxes: b })), leaves);
+  return { ...best, put: [...best.put, ...boxes], left: Object.fromEntries(left.map((l) => [l.unit, l.boxes])) };
 }
 /** What takes long, by name, for planner.js. The routes are route.js's. */
 function planWork(what, input) {
   return { route: () => planRoute(input), stowage: () => planStowage(input), partly: () => planPartly(input) }[what]();
 }
-function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, group = false, share = '', deep = 1 }) {
+function planOneWay({ rows, units, stops, aboard = [], kept = {}, outside = [], until = -1 }, { width, group = false, share = '', deep = 1, together = true }) {
   const leaveAt = new Map();
   stops.forEach((s, i) => s.unload.forEach((id) => { if (!leaveAt.has(id)) leaveAt.set(id, i); }));
   const leaves = (id) => leaveAt.get(id) ?? Infinity;
@@ -535,6 +982,9 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
   const keep = Math.max(5, Math.round(Math.min(100, 10000 / count, 200 / parts.length)) * deep);
   const space = rows.reduce((sum, r) => sum + r.holds.reduce((n, h) => n + h.x * h.y * h.z, 0), 0);
   const number = new Map([...new Set([...Object.keys(units), ...aboard.map((b) => b.unit)])].map((id, i) => [id, i]));
+  const [firstOut, lastOut] = [Math.min, Math.max].map((most) => most(...Object.keys(units).map(leaves).filter(Number.isFinite)));
+  /** How wrong an inner or outer grid is for this load, from 0 to 1. */
+  const wrongDepth = (id, row) => (!together || rows[row].depth === undefined || lastOut <= firstOut ? 0 : Math.abs(Math.min(1, rows[row].depth) - (lastOut - Math.min(lastOut, leaves(id))) / (lastOut - firstOut)));
   /** What a row holds, as a short text. */
   const markOf = (boxes, row) => {
     let mark = '';
@@ -574,14 +1024,42 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
   }, 0);
   const kin = (a, b) => units[a]?.kin !== undefined && units[a].kin === units[b]?.kin;
   const alike = (a, b) => units[a]?.look && units[a].look === units[b]?.look && leaves(a) !== leaves(b);
-  /** The SCU of new boxes that will be in the way of cargo that leaves earlier, once for each stop. */
+  const asItWas = new Map(); // What had to be moved before, for each layout and the rows in question.
+  /** The SCU that new boxes will add to what has to be moved for cargo that leaves earlier, once for each stop. */
   const aheadOf = (id, own, others) => {
-    const early = others.filter((b) => leaves(b.unit) < leaves(id));
-    const at = [...new Set(early.map((b) => leaves(b.unit)))];
-    return at.reduce((sum, n) => {
-      const those = early.filter((b) => leaves(b.unit) === n);
-      return sum + own.reduce((scu, q) => scu + (those.some((p) => holdsIn(q, p, holdOf)) ? q.size : 0), 0);
+    const inRows = [...new Set(own.map((b) => b.row))].sort((a, b) => a - b);
+    const key = inRows.join();
+    if (!asItWas.has(others)) asItWas.set(others, new Map());
+    const known = asItWas.get(others);
+    if (!known.has(key)) {
+      const there = others.filter((b) => inRows.includes(b.row) || rows[b.row].near?.some((r) => inRows.includes(r)));
+      known.set(key, { there, at: [...new Set(there.map((b) => leaves(b.unit)))], before: new Map() });
+    }
+    const { there, at, before } = known.get(key);
+    return at.filter((n) => n < leaves(id)).reduce((sum, n) => {
+      if (!before.has(n)) {
+        const stay = there.filter((b) => leaves(b.unit) >= n);
+        const [grids, going] = [boxGrids(stay, holdOf), new Map(stay.filter((b) => leaves(b.unit) === n).map((b) => [b, b.unit]))];
+        makeWay(grids, going, [...going.keys()], holdOf, () => {});
+        before.set(n, { grids, going });
+      }
+      const { grids, going } = before.get(n);
+      const moving = [...going.keys()];
+      const heldIn = moving.filter((p) => own.some((q) => holdsIn(q, p, holdOf)));
+      // Beside one it can lock it.
+      if (!heldIn.length && !own.some((q) => moving.some((p) => (q.hold !== p.hold ? holdOf.get(q.hold).near?.includes(p.hold)
+        : (q.x === p.x + p.dx || p.x === q.x + q.dx) && meet(q.y, q.dy, p.y, p.dy) && meet(q.z, q.dz, p.z, p.dz))))) return sum;
+      let scu = 0;
+      putIn(grids, own, holdOf);
+      makeWay(grids, new Map(going), heldIn, holdOf, (q) => { scu += q.size; });
+      putIn(grids, own, holdOf, true);
+      return sum + scu;
     }, 0);
+  };
+  /** Whether new boxes touch the side of cargo that leaves before them. */
+  const besideEarlier = (id, own, others) => {
+    const early = others.filter((b) => leaves(b.unit) < leaves(id));
+    return early.length > 0 && own.some((b) => { const [left, right] = touchSides(b, early, holdOf); return left.length > 0 || right.length > 0; });
   };
   /** A little against a load in between those for other stops, and against one far from the rest for its stop. */
   const untidy = (ids, own, others, mates) => {
@@ -617,7 +1095,7 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
     if (loads.length < 2 || together.full) return together;
     const ids = loads.map((l) => l.unit);
     const reach = (list) => Math.max(...list.map((b) => b.y + b.dy));
-    let best = shareOut(together.boxes, ids);
+    let best = shareOut(together.boxes, ids, boxes, holdOf);
     if (together.boxes.some((b) => b.hold !== at)) return { ...together, boxes: best.boxes };
     const wide = 2 * Math.floor((part?.width ?? 0) / loads.length / 2);
     for (const side of ['front', 'beside', 'after']) {
@@ -632,7 +1110,7 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
         own.push(...put.boxes);
         if (put.full || put.boxes.some((b) => b.hold !== at) || reach(own) > reach(together.boxes)) { own.length = 0; break; }
       }
-      const made = own.length ? shareOut(own, ids) : null;
+      const made = own.length ? shareOut(own, ids, boxes, holdOf) : null;
       if (made && made.cost < best.cost) best = made;
     }
     return { ...together, boxes: best.boxes };
@@ -641,17 +1119,38 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
   let layouts = [{ cost: 0, moved: 0, mixed: 0, boxes: aboard, steps: [] }];
   for (const [now, stop] of stops.entries()) {
     layouts = layouts.map((layout) => {
-      const blocks = stop.unload.length ? inTheWay(layout.boxes, stop.unload, holdOf) : [];
+      const aside = new Set();
+      const blocks = stop.unload.length ? inTheWay(layout.boxes, stop.unload, holdOf, aside) : [];
       const moved = blocks.reduce((sum, b) => sum + boxScu(b.boxes), 0);
       const left = layout.boxes.filter((b) => !stop.unload.includes(b.unit));
-      const { boxes, firm } = blocks.length ? comeDown(left) : { boxes: left, firm: true };
+      const { boxes, firm: level } = blocks.length ? comeDown(left) : { boxes: left, firm: true };
+      // What was moved has to go back, between what stayed.
+      const stayed = left.filter((b) => !aside.has(b));
+      const firm = level && !(blocks.length && boxes.some((b) => !stayed.includes(b) && tooDeep(b, stayed, holdOf)));
       for (const b of blocks) b.lower = boxes.some((p) => p.unit === b.unit && !left.includes(p));
-      return { firm, cost: layout.cost + moved, moved: layout.moved + moved, mixed: layout.mixed, boxes, steps: [...layout.steps, { before: layout.boxes, after: boxes, load: [], blocks }] };
+      return { firm, level, cost: layout.cost + moved, moved: layout.moved + moved, mixed: layout.mixed, boxes, steps: [...layout.steps, { before: layout.boxes, after: boxes, load: [], blocks }] };
     });
-    // Over an edge is no place to put a box back, unless what is on board already leaves no other way.
-    if (!aboard.length || layouts.some((layout) => layout.firm)) layouts = layouts.filter((layout) => layout.firm);
+    // Over an edge is no place to put a box back, unless what is on board already, or has its place, leaves no other way.
+    if ((!aboard.length && !Object.keys(kept).length) || layouts.some((layout) => layout.firm)) layouts = layouts.filter((layout) => layout.firm);
+    else layouts = layouts.map((layout) => {
+      if (layout.level) return layout;
+      const step = layout.steps.at(-1);
+      const still = step.before.filter((b) => !stop.unload.includes(b.unit));
+      const coming = Object.entries(kept).flatMap(([id, list]) => (still.some((b) => b.unit === id) || leaves(id) <= now ? [] : list));
+      const { boxes } = comeDownLevel(rows, still, leaves, [], coming);
+      const other = (id) => boxes.filter((b) => b.unit === id && !still.some((q) => q.unit === id && q.hold === b.hold && q.size === b.size && q.x === b.x && q.y === b.y && q.dx === b.dx));
+      const blocks = step.blocks.map((b) => ({ ...b, other: other(b.unit) }));
+      return { ...layout, boxes, steps: [...layout.steps.slice(0, -1), { ...step, after: boxes, blocks }] };
+    });
     // Of what comes on here, the cargo that leaves last goes in first.
     const order = [...stop.load].sort((a, b) => leaves(b) - leaves(a) || units[b].scu - units[a].scu);
+    const placed = order.flatMap((u) => kept[u] ?? []);
+    // Places planned before can be behind other cargo by now, or too deep beside it. That is never a reason for no plan: it is moved for a while.
+    if (placed.length) layouts = layouts.map((layout) => {
+      const first = clearFor(placed, inPlaceOf(now > until ? layout.boxes : layout.boxes.filter((b) => !outside.includes(b.unit)), placed), holdOf);
+      const scu = first.reduce((sum, b) => sum + boxScu(b.boxes), 0);
+      return scu ? { ...layout, cost: layout.cost + scu, moved: layout.moved + scu, steps: [...layout.steps.slice(0, -1), { ...layout.steps.at(-1), first }] } : layout;
+    });
     for (const id of order.filter((u) => kept[u])) {
       layouts = layouts.filter((layout) => !collide([...layout.boxes, ...kept[id]])).map((layout) => {
         const boxes = [...layout.boxes, ...kept[id]];
@@ -661,7 +1160,6 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
       });
     }
     // Some may stand on others that go in after them.
-    const placed = order.flatMap((u) => kept[u] ?? []);
     if (placed.length) layouts = layouts.filter((layout) => stands(placed, layout.boxes));
     const batches = [];
     for (const id of order.filter((u) => !kept[u])) {
@@ -677,16 +1175,18 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
         const marks = rows.map((_, r) => markOf(layout.boxes, r));
         const far = walks ? walkFrom(layout, id) : null;
         const skipped = walks ? sameRooms(marks, far) : null;
+        // The rows with the same goods for the same stop.
+        const alikeRows = new Set(!together ? [] : layout.boxes.filter((b) => units[id].look && units[b.unit].look === units[id].look && leaves(b.unit) === leaves(id)).map((b) => b.row));
         for (const [row, hold, part] of parts) {
           if (skipped?.has(row)) continue;
           // Many layouts have the same row in them, and only that matters unless the load needs more than one.
           globalThis.breathe?.(); // See planner.js.
-          const known = [id, hold.index, part.x0, part.width, marks[row]].join('/');
+          const known = [id, hold.index, part.x0, part.width, marks[row], ...(rows[row].near ?? []).map((r) => marks[r])].join('/');
           const whole = `${known}/${marks.join('|')}`;
           let made = tried.get(known) ?? tried.get(whole);
           if (!made) {
             const put = putAll(layout.boxes, loads, row, hold.index, part);
-            made = put.full || put.boxes[0]?.hold !== hold.index ? { fits: false } : { fits: true, put, ahead: aheadOf(id, put.boxes, layout.boxes), ...untidy(batch, put.boxes, layout.boxes, mates) };
+            made = put.full || put.boxes[0]?.hold !== hold.index ? { fits: false } : { fits: true, put, ahead: aheadOf(id, put.boxes, layout.boxes), early: besideEarlier(id, put.boxes, layout.boxes), ...untidy(batch, put.boxes, layout.boxes, mates) };
             tried.set(put.boxes.every((b) => b.row === row) && (!put.full || !put.boxes.length) ? known : whole, made);
           }
           if (!made.fits) continue;
@@ -701,7 +1201,7 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
           const long = Math.max(...here.map((b) => b.y + b.dy)) - Math.min(...here.map((b) => b.y));
           const waste = Math.max(0, part.width * long * hold.z - here.reduce((sum, b) => sum + b.size, 0)) / space;
           const opens = mates && !layout.boxes.some((b) => b.hold === hold.index);
-          const cost = layout.cost + (opens ? NEW_BAY_COST : 0) + (put.parts - 1) / 30 + (part.width < hold.x ? 0.002 : 0) + reach / 1000 + waste / 20 + made.untidy + made.mixed * MIXED_COST
+          const cost = layout.cost + (opens ? NEW_BAY_COST : 0) + (alikeRows.size && !put.boxes.some((b) => alikeRows.has(b.row)) ? OTHER_GOODS_COST : 0) + wrongDepth(id, row) * OTHER_DEPTH_COST + (put.parts - 1) / 30 + (part.width < hold.x ? 0.002 : 0) + reach / 1000 + waste / 20 + made.untidy + made.mixed * MIXED_COST + (put.between ? BETWEEN_COST : 0) + (made.early ? EARLIER_COST : 0)
             + (walks ? [...new Set(put.boxes.map((b) => b.row))].reduce((sum, r) => sum + far(r, row), 0) : 0);
           const ahead = (layout.ahead ?? 0) + made.ahead;
           next.set(key, { cost, guess: cost + ahead + shortOf([...layout.boxes, ...put.boxes], now), ahead, moved: layout.moved, mixed: layout.mixed + made.mixed, steps: layout.steps, put: { layout, own: put.boxes, row, hold: hold.index } });
@@ -719,19 +1219,26 @@ function planOneWay({ rows, units, stops, aboard = [], kept = {} }, { width, gro
       });
     }
     // What was ahead counts only until it is moved, and then as moved.
-    layouts = layouts.map((layout) => ({ ...layout, ahead: 0 }));
+    // Places too deep to fill are room lost for what is still to come, planned or not.
+    const more = coming.some((l) => l.at > now);
+    const long = Math.max(0, ...coming.filter((l) => l.at > now && l.size >= 24).map((l) => l.long));
+    layouts = layouts.map((layout) => ({ ...layout, ahead: 0, cost: layout.cost + (more ? lostRoom(layout.boxes, [...holdOf.values()]) / space * LOST_ROOM_COST : 0)
+      + (long ? (1 - largeRoom(layout.boxes, [...holdOf.values()], long) / space) * LARGE_ROOM_COST : 0) }));
   }
   const best = layouts.sort((a, b) => a.cost - b.cost)[0];
   if (!best) return null;
   // Counted again at the end, with what was on board or placed before.
   const pairs = new Set(best.steps.flatMap((s) => [...new Set(s.after.map((b) => b.unit))].flatMap((id) => notApart(id, s.after).filter((o) => alike(id, o)).map((o) => [id, o].sort().join('|')))));
-  return { moved: best.moved, mixed: pairs.size, moves: best.steps.reduce((sum, s) => sum + s.blocks.reduce((n, b) => n + boxCount(b.boxes), 0), 0), steps: best.steps };
+  return { moved: best.moved, mixed: pairs.size, moves: best.steps.reduce((sum, s) => sum + [...s.blocks, ...s.first ?? []].reduce((n, b) => n + boxCount(b.boxes), 0), 0), steps: best.steps };
 }
 /**
  * The boxes of loads that leave together, with the places shared out anew, so that each load is by itself as far as
  * that goes: the game takes a box only for its own contract. Boxes of one size can change places.
  */
-function shareOut(own, ids) {
+function shareOut(own, ids, others, holdOf) {
+  const top = highest([...own, ...others]);
+  const inGrids = new Set(own.flatMap((b) => [b.hold, ...holdOf.get(b.hold).near ?? []]));
+  const high = others.filter((b) => b.z + b.dz > GAP_DEPTH && inGrids.has(b.hold));
   const cost = (boxes) => {
     let sum = 0;
     for (const hold of new Set(boxes.map((b) => b.hold))) {
@@ -740,7 +1247,10 @@ function shareOut(own, ids) {
       spans.forEach((a, i) => spans.slice(i + 1).forEach((b) => { sum += Math.max(0, Math.min(a[1], b[1]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[2], b[2])); }));
     }
     // One on another that is loaded after it could not be put there yet.
-    for (const q of boxes) for (const p of boxes) if (ids.indexOf(p.unit) > ids.indexOf(q.unit) && p.hold === q.hold && q.z >= p.z + p.dz && meet(p.x, p.dx, q.x, q.dx) && meet(p.y, p.dy, q.y, q.dy)) sum += 10;
+    const turn = boxes.map((b) => ids.indexOf(b.unit));
+    boxes.forEach((q, i) => boxes.forEach((p, k) => { if (turn[k] > turn[i] && p.hold === q.hold && q.z >= p.z + p.dz && meet(p.x, p.dx, q.x, q.dx) && meet(p.y, p.dy, q.y, q.dy)) sum += 10; }));
+    // Nor one too deep between stacks that go in before it.
+    boxes.forEach((q, i) => { if (top > q.z + GAP_DEPTH && tooDeep(q, [...high, ...boxes.filter((p, k) => turn[k] < turn[i] && p.z + p.dz > q.z + GAP_DEPTH)], holdOf)) sum += 10; });
     return sum;
   };
   let best = own;
@@ -760,9 +1270,12 @@ function shareOut(own, ids) {
   }
   return { boxes: best, cost: least };
 }
-/** The boxes of a load that stand on one of the `later` loads, and so have to wait for it: { boxes: { size: count }, on: [unit] }. */
-function waitFor(unit, later, boxes) {
-  const found = { boxes: {}, on: [] };
+/**
+ * The boxes of a load that have to wait for one of the `later` loads: they stand on it, or would be in front of its place, or it would have to go in
+ * too deep between them and another stack. { boxes: { size: count }, on: [unit], why }, `why` being 'on', 'front' or 'deep', the last that applies. `before`: what was on board before this stop.
+ */
+function waitFor(unit, later, boxes, before, rows) {
+  const found = { boxes: {}, on: [], why: 'on' };
   // What stands on one that waits has to wait too.
   const waiting = boxes.filter((b) => later.includes(b.unit));
   for (const q of boxes.filter((b) => b.unit === unit).sort((a, b) => a.z - b.z)) {
@@ -771,6 +1284,24 @@ function waitFor(unit, later, boxes) {
     waiting.push(q);
     found.boxes[q.size] = (found.boxes[q.size] ?? 0) + 1;
     for (const p of under) if (p.unit !== unit && !found.on.includes(p.unit)) found.on.push(p.unit);
+  }
+  const holdOf = new Map(rows.flatMap((row) => row.holds.map((h) => [h.index, h])));
+  const [first, old] = [boxes.filter((b) => !later.includes(b.unit)), new Set(before.map((b) => b.unit))];
+  /** The box `q` waits for `p`. */
+  const wait = (q, p, why) => {
+    if (q.unit !== unit || waiting.includes(q)) return;
+    waiting.push(q);
+    found.boxes[q.size] = (found.boxes[q.size] ?? 0) + 1;
+    found.why = why;
+    if (!found.on.includes(p.unit)) found.on.push(p.unit);
+  };
+  for (const p of boxes.filter((b) => later.includes(b.unit))) {
+    for (const q of first) if (q.unit === unit && bars(q, p, holdOf)) wait(q, p, 'front');
+    const shut = oppositeOf(gapSides(p, first, holdOf));
+    if (!shut) continue;
+    // Of the side that is not there yet, or else the lighter one.
+    const [a, b] = shut.map((side) => (side.some((q) => old.has(q.unit)) ? Infinity : scuOf(side)));
+    for (const q of b < a ? shut[1] : shut[0]) wait(q, p, 'deep');
   }
   return found;
 }
@@ -799,4 +1330,4 @@ function neighbours(own, others, holdOf) {
   return { get behind() { return others.filter((p) => !among.includes(p.unit) && own.some((q) => holdsIn(q, p, holdOf))).sort((a, b) => near(b) - near(a))[0]?.unit ?? null; }, among };
 }
 
-if (typeof module !== 'undefined') module.exports = { loadRows, doorRows, wholeRooms, inShip, putInto, planStowage, planPartly, firstOf, inTheWay, comeDown, collide, holdsIn };
+if (typeof module !== 'undefined') module.exports = { loadRows, doorRows, wholeRooms, inShip, putInto, planStowage, planPartly, firstOf, inTheWay, comeDown, comeDownLevel, collide, inPlaceOf, clearFor, squeezeIn, holdsIn, touchSides, gapSides, oppositeOf, tooDeep, lostRoom, largeRoom, waitFor };

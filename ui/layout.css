@@ -1,0 +1,334 @@
+/* ---- What each screen shows and where (layout.js). Panels as delivered need nothing from here. ---- */
+.column { position: relative; }
+/* In a narrow or enlarged panel the trend line gives way, not the name beside it. */
+#flight-values dt { white-space: nowrap; }
+#flight-values .trend { min-width: 0; overflow: hidden; }
+.column > [data-panel="flight"]:only-child .flight-views { max-height: 20rem; }
+.column .panel.fill { flex: 1 0 auto; }
+.column .panel.fill > :is(.bars, .chips, .lights) { flex: 1; align-content: space-evenly; }
+main[data-columns="left centre"] { grid-template-columns: 1fr 2.35fr; }
+main[data-columns="centre right"] { grid-template-columns: 2.35fr 1fr; }
+main[data-columns="left right"] { grid-template-columns: 1fr 1fr; }
+main:is([data-columns="left"], [data-columns="centre"], [data-columns="right"], [data-columns=""]) { grid-template-columns: 1fr; }
+main[data-columns=""]:not([data-large="on"])::before { content: "Every panel of this screen is put away. Arrange, at the top right, brings them back."; margin: auto; color: var(--quiet); }
+.tells { position: relative; }
+/* Where the title row has tabs or buttons, the alerts stand at its right end. Short of room they cover the title, never the button: an alert is never cut. */
+#banner[data-spot="side"] { left: auto; right: 3.6rem; transform: none; max-width: calc(100% - 4.4rem); z-index: 2; }
+#large > #banner { right: 6.2rem; max-width: calc(100% - 7rem); }
+/* The header: the tabs, or in their place the fight bar, then what is always there. The balance goes first where there is no room. */
+header { grid-template-columns: minmax(6rem, 1fr) auto auto; container: header / inline-size; }
+.link .state { flex: 0 1 auto; margin-right: 0.5rem; }
+#contracts { white-space: nowrap; min-height: 2.4rem; padding-inline: 0.8rem; }
+#arrange { position: relative; display: flex; align-items: center; gap: 0.4rem; padding: 0.4rem 0.6rem; }
+#contexts [data-mode="Fight"] { margin-left: 0.3rem; box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.35); }
+/* An alert while the player left the fight screen: the way back shows it. */
+body[data-combat]:not([data-combat=""]) #contexts [data-mode="Fight"] { box-shadow: inset 0 0 0 2px var(--danger); color: var(--danger); }
+#fight-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-width: 36rem; padding: 0.2rem 0.2rem 0.2rem 1rem; border: 2px solid var(--line); border-radius: 0.8rem; background: rgb(var(--panel) / 0.9); font-weight: 600; }
+#fight-bar[hidden] { display: none; }
+#fight-bar[data-state="red"] { border-color: var(--danger); }
+#fight-bar[data-state="red"] #fight-words { color: var(--danger); }
+#fight-leave { flex: none; min-height: 2.3rem; background: var(--accent); color: var(--on-accent); }
+/* Points at Arrange, once. Beside the lines, not over the ship. */
+#arrange-hint { position: fixed; z-index: 5; top: 4.6rem; right: 1rem; width: 25rem; padding: 0.8rem 1rem; border: 2px solid var(--accent); border-radius: 0.8rem; background: var(--surface); box-shadow: 0 0.5rem 2rem rgb(var(--deeper) / 0.8); }
+#arrange-hint p + p { margin-top: 0.6rem; display: flex; gap: 0.5rem; }
+#arrange-hint::before { content: ""; position: absolute; top: -0.65rem; right: 13.6rem; width: 1rem; height: 1rem; border: solid var(--accent); border-width: 2px 0 0 2px; background: var(--surface); rotate: 45deg; }
+#arrange .icon { display: block; width: 1.35rem; height: 1.35rem; }
+body[data-away~="mission"] #mission, body[data-away~="stats"] #stats, body[data-away~="buttons"] #buttons { display: none !important; }
+
+/* A panel of another size: `zoom` takes words, pictures and gaps along. What is laid over it keeps its own size; alerts too. */
+.panel > .handles { zoom: calc(1 / var(--zoom, 1)); }
+.panel > #banner { zoom: calc(1 / var(--zoom, 1)); }
+/* The picture of the hold keeps its own pixels: it stays sharp, and a press finds the right box. It fills the panel all the same. */
+.panel .hold3d canvas { zoom: calc(1 / var(--zoom, 1)); }
+.column.wide { min-height: 0; }
+.column.wide > .panel { flex: 1 1 0; min-height: 0; }
+
+/* A place that panels share, as tabs. All of them lie over each other, so the tallest gives the height and changing tabs moves nothing. */
+.shared { position: relative; flex: none; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); gap: 0.4rem; min-width: 0; isolation: isolate;
+  border: 1px solid var(--line); border-top-color: rgb(var(--tint-hi) / 0.42); border-radius: 0.9rem; padding: 0.4rem 1rem 0.75rem;
+  background: linear-gradient(165deg, rgb(var(--panel-hi) / 0.95), rgb(var(--panel) / 0.95) 40%); }
+.shared.grow { flex: var(--share, 1) 1 var(--room, auto); min-height: 0; }
+.shared > .panel { grid-area: 2 / 1; position: relative; min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+.shared > .behind { visibility: hidden; }
+.shared-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-inline: -0.5rem; }
+.shared-tabs { display: flex; min-width: 0; }
+.shared-tabs button { position: relative; min-height: 1.9rem; min-width: 0; padding: 0.1rem 0.5rem; border: 0; border-bottom: 0.15rem solid transparent; border-radius: 0.4rem 0.4rem 0 0; background: none; color: var(--quiet); }
+.shared-tabs span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shared-tabs button:hover { background: rgb(var(--button) / 0.2); }
+.shared-tabs [aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); }
+.shared-tabs [data-lit]:not([data-lit=""])::after { content: "!"; position: absolute; top: -0.1rem; right: -0.15rem; width: 1.05rem; height: 1.05rem; border-radius: 50%; background: var(--warning); color: var(--on-accent); font-size: 0.8rem; font-weight: 700; line-height: 1.05rem; }
+.shared-tabs [data-lit]:is([data-lit="danger"], [data-lit="critical"])::after { background: var(--danger); }
+.shared > .module > h2 { display: none; }
+/* The tab has the name: what else is in the title goes, or stays for screen readers. */
+.shared > .panel > h2 { font-size: 0; }
+.shared > .panel > h2 > span { font-size: 0.9rem; float: none; margin: 0; }
+.shared > .panel > h2:not(:has(> span:not(:empty))) { position: absolute; }
+
+/* A place that shows all its panels: rows, with panels beside each other where the width is enough (rowsOf in layout.js). */
+.open { position: relative; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; flex: 0 0 var(--room, auto); }
+.open.grow, .open.fill { flex: var(--share, 1) 1 var(--room, auto); min-height: 0; }
+.open-row { display: grid; gap: 0.75rem; min-height: 0; }
+.column .open-row > .panel { position: relative; min-width: 0; min-height: 0; }
+/* Beside another panel the longer assist names take the width that the shorter ones leave. */
+@container (max-width: 25rem) { .open-row > [data-panel="mode"] #assist-values { grid-template-columns: repeat(3, auto); } }
+/* Narrow, the five values of the pilot stand in two rows. */
+.open-row > [data-panel="pilot"] { container-type: inline-size; }
+/* Beside another panel the time left has no room before the fuel's percentage: it stands under the bar. */
+.open-row > [data-panel="fuel"] { container-type: inline-size; }
+@container (max-width: 17rem) {
+  .open-row > [data-panel="fuel"] .bar .reading { display: contents; }
+  .open-row > [data-panel="fuel"] .bar output { grid-area: 1 / 3; }
+  .open-row > [data-panel="fuel"] .bar small { grid-area: 3 / 1 / 4 / 4; text-align: right; line-height: 1.1; }
+  .open-row > [data-panel="fuel"] .bar small:empty { display: none; }
+}
+/* Beside another panel the lights of the ship take two lines: the gear stands above both. */
+.open-row > [data-panel="ship"] { container-type: inline-size; }
+@container (max-width: 17rem) { .open-row > [data-panel="ship"] .gear { bottom: 3.9rem; } }
+@container (max-width: 14.5rem) { #pilot-values { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); } }
+#banner[data-spot="open"] { max-width: calc(100% - 1rem); }
+/* The fight screen in a small window: shields and hydrogen both critical fit, left of the hull reading. */
+@media (max-width: 900px) { [data-fight="on"] .panel > #banner[data-spot=""] { left: 45%; max-width: 57%; } }
+
+/* More than the column has room for, as the player chose it: it scrolls, and every panel keeps the height it needs.
+   The button at its end stays in sight and names what doesn't. It stands for the scrollbar, which would make panels narrower. */
+.column.scrolls { min-height: 0; overflow: hidden auto; scrollbar-width: none; }
+.column.scrolls > :is(.panel, .shared, .open) { flex: 0 0 var(--need, var(--room, auto)) !important; min-height: min-content !important; }
+.column.scrolls > :is(.module, .shrink) { min-height: 0 !important; }
+.more { position: sticky; z-index: 4; bottom: 0; flex: none; min-height: max(2.3rem, 36px); padding: 0.2rem 0.8rem; border: 1px solid var(--accent); background: var(--surface); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 -0.4rem 0.8rem rgb(var(--deeper) / 0.7); }
+.more[data-lit]:not([data-lit=""]) { border-color: var(--warning); color: var(--warning); }
+.more:is([data-lit="danger"], [data-lit="critical"]) { border-color: var(--danger); color: var(--danger); }
+.more[data-lit]:not([data-lit=""])::before { content: "! "; }
+.hang { position: sticky; z-index: 5; top: 0; flex: none; height: 0; margin-bottom: -0.75rem; }
+/* It lies over what scrolls, so more alerts than one line holds take a second one, and none is cut. */
+#banner[data-spot="hang"] { width: max-content; max-width: calc(100% - 1rem); flex-wrap: wrap; justify-content: center; }
+#banner[data-spot="hang"] li { flex: 0 0 auto; max-width: 100%; white-space: normal; overflow: visible; }
+.hang > #banner { border-radius: 0.6rem; background: var(--surface); }
+
+/* The modules for hauling. Their height is given by the column (--room, from layout.js), never by what is in them. */
+.panel-tools { position: absolute; top: 0.35rem; right: 0.5rem; z-index: 1; }
+.shared-head .panel-tools { position: static; }
+.panel-tools button { min-height: 2rem; padding: 0.2rem 0.5rem; }
+.panel-tools .icon { display: block; width: 1.15rem; height: 1.15rem; }
+.column .module { position: relative; flex: var(--share, 1) 1 var(--room, 10rem); min-height: 0; overflow: hidden; }
+.column:has(> :is(.module, .shared, .grow:not([data-panel="weapons"], [data-panel="systems"]))) > [data-panel="weapons"]:not([data-form="short"]) { min-height: 13rem; }
+.column .module > h2 { padding-right: 2.6rem; }
+.module-body { container-type: size; flex: 1 1 0; min-height: 0; overflow: hidden auto; }
+.module-body .nothing { color: var(--quiet); }
+.module-body .trouble { margin: 0.3rem 0 0; color: var(--warning); font-size: 0.92rem; }
+.module-body .stops, .module-body .taken { margin: 0; padding: 0; list-style: none; }
+.module-body :is(.stops, .taken) > li { display: block; padding: 0; border: 0; }
+.module-body :is(.stops, .taken) button { width: 100%; display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; align-items: center; gap: 0 0.5rem; min-height: 2.5rem; padding: 0.1rem 0.4rem; border: 1px solid transparent; border-top-color: rgb(var(--tint) / 0.12); border-radius: 0; background: none; text-align: left; font-weight: 400; }
+.module-body :is(.stops, .taken) li:first-child button { border-top-color: transparent; }
+.module-body :is(.stops, .taken) button:hover { background: rgb(var(--button) / 0.2); }
+.module-body .stops button[aria-current] { border-color: var(--accent); border-radius: 0.5rem; background: rgb(var(--pressed) / 0.22); }
+.module-body .stops .n { grid-row: 1 / 3; display: grid; place-items: center; width: 1.55rem; height: 1.55rem; border: 1px solid var(--line); border-radius: 50%; font-size: 0.9rem; font-weight: 600; }
+.module-body .stops [aria-current] .n { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.module-body .name { min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.module-body .stops button > .name:nth-last-child(2) { grid-row: 1 / 3; }
+.module-body .far { grid-column: 3; grid-row: 1; color: var(--quiet); white-space: nowrap; font-size: 0.95rem; }
+.module-body .stops button > .name + .far { grid-row: 1 / 3; }
+.module-body .cargo-tags { grid-column: 2 / 4; grid-row: 2; display: flex; flex-wrap: wrap; gap: 0.15rem 0.8rem; color: var(--quiet); font-size: 0.92rem; }
+.module-body .letter { min-width: 1.35rem; height: 1.35rem; font-size: 0.85rem; margin-left: 0.15rem; }
+.module-body .taken button { grid-template-columns: minmax(0, 1fr) auto; }
+.module-body .taken .name { grid-column: 1 / 3; }
+.module-body .taken .letter { margin: 0 0.4rem 0 0; }
+.module-body .taken .much { color: var(--quiet); font-size: 0.95rem; }
+.module-body .taken .far { grid-column: 2; grid-row: 2; }
+.module-body [data-load] { background: rgb(var(--load)); color: rgb(var(--load-light)); }
+.module-body [data-load]:is([data-load$="-1"], [data-load="rest"]) { color: rgb(var(--load-dark)); }
+/* This stop: what to do, one line each; with height to spare also which boxes, and where. */
+.module-body .stage-name { display: flex; align-items: center; flex-wrap: wrap; gap: 0 0.8rem; margin: 0 0 0.2rem; min-height: 2rem; font-size: 1.12rem; }
+.module-body .stage-name small { color: var(--quiet); font-size: 0.92rem; }
+.module-body .stage-name .now { color: var(--accent); font-size: 0.92rem; font-weight: 600; }
+.module-body .stage-name button { margin-left: auto; min-height: 2rem; padding: 0.1rem 0.7rem; font-size: 0.9rem; }
+#module-stage ul { margin: 0; padding: 0; list-style: none; }
+#module-stage li { display: block; padding: 0.2rem 0; border-top: 1px solid rgb(var(--tint) / 0.12); cursor: default; }
+#module-stage .do { gap: 0.4rem; }
+#module-stage .do > :first-child { width: 3.4rem; }
+#module-stage .cargo small { display: none; }
+#module-stage .cargo small.warning { display: block; }
+#module-stage .stow { display: flex; flex-wrap: wrap; gap: 0.3rem 0.6rem; align-items: center; }
+@container (min-height: 15rem) { #module-stage .cargo small { display: block; } }
+/* The hold: the picture takes the height that is left, and its buttons come with the room. */
+#module-hold { display: flex; flex-direction: column; overflow: hidden; }
+#module-hold .view { position: static; flex: 1; min-height: 0; align-self: stretch; display: flex; flex-direction: column; gap: 0.3rem; }
+#module-hold .view > .walk { margin: 0; color: var(--ink); font-size: 1rem; }
+#module-hold .view > .walk button { min-width: 2.75rem; min-height: 2.2rem; padding: 0; font-size: 1.3rem; line-height: 1; }
+#module-hold .view > .walk span { min-width: 0; text-align: center; }
+#module-hold :is(h3, .seen-as, .hold3d > .walk, .hold3d > .quiet, .hold3d > .key, .view > p) { display: none; }
+#module-hold .hold3d { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#module-hold .hold3d canvas { flex: 1; min-height: 0; height: 0; }
+@container (min-height: 20rem) and (min-width: 26rem) { #module-hold .hold3d > .key { display: grid; margin: 0.3rem 0 0; } }
+@container (min-height: 24rem) and (min-width: 26rem) { #module-hold .seen-as { display: flex; margin: 0; } #module-hold .hold3d > .walk { display: flex; margin: 0 0 0.3rem; } }
+/* What goes where: the table without the boxes, which need width. */
+#module-where .deliveries { margin: 0; }
+#module-where table { margin: 0; font-size: 0.95rem; }
+#module-where thead { display: none; }
+#module-where tbody th { padding-top: 0.35rem; }
+#module-where :is(td, th) { padding: 0.12rem 0.3rem; }
+#module-where tbody:first-of-type th { border-top: 0; }
+#module-where td:nth-child(3), #module-where th small { display: none; }
+@container (min-width: 32rem) { #module-where td:nth-child(3) { display: table-cell; } }
+
+/* Short forms: every reading that can warn stays; what is normal says less. */
+[data-form="short"] .flight-views { display: none; }
+[data-form="short"] #assist-values { display: none; }
+[data-form="short"] .mode-body { min-height: 3.4rem; }
+[data-form="short"] :is(#aiming-values, #weapon-list, #weapon-more) { display: none !important; }
+.column .panel.shrink[data-form="short"] { flex: 0 0 auto; min-height: 0; }
+[data-form="short"] .systems { grid-template-columns: 1fr 1fr; column-gap: 1rem; }
+[data-form="short"] .systems li { position: relative; gap: 0.4rem; border-top: 0; padding-block: 0.12rem; }
+[data-form="short"] .systems li > span:not(:last-child) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.95rem; }
+/* Normal and on say nothing; off is dim and says so; a warning has its sign, not only its colour. */
+[data-form="short"] .systems li > span:last-child { font-size: 0; }
+[data-form="short"] .systems li[data-level="off"] > span:last-child { font-size: 0.85rem; }
+[data-form="short"] .systems li:is([data-level="warning"], [data-level="serious"]) > span:last-child::after { content: "!"; font-size: 1.1rem; font-weight: 700; }
+[data-form="short"] .systems li[data-level="serious"] > span:last-child::after { content: "!!"; }
+
+#large { grid-column: 2 / -1; grid-row: 1; display: flex; flex-direction: column; gap: 0.5rem; min-height: 0; min-width: 0; position: relative; padding-top: 0.4rem; }
+main[data-large="on"] { grid-template-columns: 1fr 1.35fr 1fr; grid-template-rows: minmax(0, 1fr); } /* The left column stays as it is. */
+main[data-large="on"] :is(.centre, .right) { display: none; }
+main[data-large="on"]:not([data-columns~="left"]) > #large { grid-column: 1 / -1; }
+.large-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.large-head > button { min-height: 2.2rem; }
+#large > [role="tabpanel"]:not([hidden]) { flex: 1 1 0; }
+#large #contracts-list { flex: 1 1 0; }
+#contracts-list .none { color: var(--quiet); }
+.large-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+#large .note { margin: 0; color: var(--quiet); font-size: 0.85rem; }
+
+@container (max-width: 28rem) { .mode-switch > span { display: none; } .mode-head { gap: 0.4rem; } }
+
+/* ---- Arranging ---- */
+body.arranging #actions { display: none; }
+body.arranging #arrange { background: var(--accent); color: var(--on-accent); }
+body.arranging .column .panel.empty { display: flex !important; }
+body.arranging .column { outline: 1px dashed rgb(var(--tint) / 0.35); outline-offset: 0.2rem; border-radius: 0.6rem; }
+.adder { display: flex; flex: none; }
+.adder > button { flex: 1; min-height: max(2.75rem, 40px); border: 2px dashed var(--accent); color: var(--accent); font-size: 1.05rem; font-weight: 600; }
+.adder:empty { display: none; }
+.corner { position: absolute; right: 0; bottom: 0; width: max(2.4rem, 36px); height: max(2.4rem, 36px); cursor: nwse-resize; touch-action: none; }
+.corner::after { content: ""; position: absolute; right: 0.4rem; bottom: 0.4rem; width: 0.9rem; height: 0.9rem; border: solid var(--accent); border-width: 0 0.25rem 0.25rem 0; border-radius: 0 0 0.3rem 0; }
+.stepper { display: inline-flex; align-items: center; gap: 0.2rem; }
+.stepper button { min-width: max(2.75rem, 40px); padding-inline: 0 !important; font-size: 1.3rem; line-height: 1; }
+.stepper .size { min-width: 4.2rem; text-align: center; font-weight: 600; }
+.whole { display: inline-flex; align-items: center; gap: 0.5rem; }
+.arrange-menu small { display: block; color: var(--quiet); font-weight: 400; }
+main[data-columns] .column > .panel:has(> .handles) { position: relative; }
+.handles { position: absolute; inset: 0; z-index: 3; display: flex; gap: 0.4rem; padding: 0.35rem; border-radius: inherit; }
+.shared > .handles { grid-area: 1 / 1 / 3; }
+body.arranging .shared-head { visibility: hidden; }
+/* Over tabs: the choice, then a handle where each tab is, then the panel in front. */
+.handles.tabbed { flex-direction: column; gap: 0.25rem; background: rgb(var(--deep) / 0.62); }
+.choice { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.choice button { min-height: max(2.4rem, 36px); padding: 0.2rem 0.7rem; }
+.choice button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+/* Tabs that the deck made: chosen, but not by the player. */
+.choice button.by-deck { outline: 2px dashed var(--warning); outline-offset: -4px; background: rgb(var(--deep) / 0.9); color: var(--warning); }
+/* The end of a column: too full, and what helps; then what can be added. */
+.foot { position: sticky; z-index: 4; bottom: 0; flex: none; display: flex; gap: 0.35rem; background: rgb(var(--deep) / 0.95); border-radius: 0.6rem; }
+.foot > .adder { flex: 1 0 auto; }
+.foot > .full-note { flex: 0 1 auto; }
+.vacant > .foot { flex: 1; }
+.vacant > .foot > .adder { flex: 1; }
+.full-note { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0.2rem 0.2rem 0.6rem; min-height: max(2.75rem, 40px); border: 2px dashed var(--warning); border-radius: 0.6rem; color: var(--warning); }
+.full-note p { margin: 0; min-width: 0; font-weight: 600; font-size: 0.95rem; line-height: 1.2; }
+.full-note button { flex: none; min-height: max(2.4rem, 36px); padding: 0.2rem 0.7rem; }
+.tab-grips { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.25rem; }
+.tab-grips .handle { min-height: max(2.75rem, 40px); }
+.tab-grips .grip { flex-direction: row; justify-content: flex-start; padding: 0 2.9rem 0 0.2rem; border-style: solid; border-radius: 0.6rem 0.6rem 0 0; }
+.tab-grips .grip > span { font-size: 1rem; line-height: 1.15; background: none; text-align: left; padding: 0.1rem 0.4rem; }
+.tab-grips .grip > small { display: none; }
+.tab-grips .in-front .grip { border-bottom: 0.2rem solid var(--accent); }
+.tab-grips .put-away { top: 50%; translate: 0 -50%; right: 0.15rem; min-height: 0; height: max(2.3rem, 34px); }
+.tab-body { position: relative; flex: 1 1 0; min-height: 0; display: grid; place-items: center; border: 1px dashed rgb(var(--tint) / 0.7); border-radius: 0 0 0.6rem 0.6rem; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
+.tab-body > span:first-child { padding: 0.15rem 0.7rem; border-radius: 0.5rem; background: rgb(var(--deep) / 0.9); color: var(--quiet); }
+.handle { position: relative; flex: 1; min-width: 0; display: flex; }
+.grip { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0.3rem; border: 1px dashed rgb(var(--tint) / 0.7); border-radius: 0.6rem; background: rgb(var(--deep) / 0.62); cursor: grab; touch-action: none; user-select: none; }
+.grip:hover { background: rgb(var(--deep) / 0.5); }
+.grip > span { max-width: 100%; padding: 0.15rem 0.7rem; border-radius: 0.5rem; background: rgb(var(--deep) / 0.9); font-size: 1.1rem; font-weight: 600; overflow-wrap: anywhere; }
+.grip > small { color: var(--accent); font-weight: 600; }
+.grip[aria-pressed="true"] { border: 2px solid var(--accent); background: rgb(var(--pressed) / 0.35); }
+.put-away { position: absolute; top: 0.3rem; right: 0.3rem; width: max(2.4rem, 36px); min-height: max(2.4rem, 36px); padding: 0; display: grid; place-items: center; background: rgb(var(--deep) / 0.85); }
+/* Where many panels stand in a column each is a flat row: the corner to pull stands beside the cross, not on it. */
+.handles:not(.tabbed) { container: place / size; }
+@container place (max-height: 5.6rem) or (max-height: 84px) {
+  .handles:not(.tabbed) .put-away { top: 50%; translate: 0 -50%; }
+  .handles:not(.tabbed) .corner { right: max(3rem, 45px); top: 50%; bottom: auto; translate: 0 -50%; }
+}
+/* All panels stay in sight, however little room the editor leaves: they are only for their names and places here. */
+body.arranging main { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+body.arranging .column { min-height: 0; overflow: hidden auto; scrollbar-width: none; }
+body.arranging .column > :not(.foot) { flex: 1 1 var(--room, 10rem) !important; min-height: calc(max(2.9rem, 44px) / var(--zoom, 1)) !important; overflow: hidden; }
+/* Places with several handles are as high as those need; what is below them doesn't count. */
+body.arranging .column > .open { min-height: min-content !important; }
+body.arranging .column > .shared { min-height: calc(max(2.4rem, 36px) + var(--grips, 1) * (max(2.75rem, 40px) + 0.25rem) + 3rem) !important; }
+body.arranging .open-row > .panel { contain: size; }
+/* Beside each other the name stands left of the cross, not under it. */
+.open-row .grip { align-items: flex-start; justify-content: flex-start; padding: 0.35rem max(2.9rem, 42px) 0.3rem 0.35rem; }
+.open-row .grip > span { padding: 0.1rem 0.4rem; font-size: 1rem; line-height: 1.15; text-align: left; }
+body.arranging .column > .open { padding: 0.35rem; gap: 0.35rem; border: 1px solid rgb(var(--tint) / 0.7); border-radius: 0.9rem; }
+body.arranging .open-row { min-height: max(2.9rem, 40px); }
+body.arranging .open-row > .panel { overflow: hidden; }
+/* The three columns, while something is dragged. */
+.area { position: fixed; z-index: 27; border: 2px dashed rgb(var(--tint) / 0.8); border-radius: 0.8rem; pointer-events: none; }
+.area.over { border: 3px solid var(--accent); background: rgb(var(--pressed) / 0.16); }
+.area p { position: absolute; bottom: 0; inset-inline: 0; padding: 0.3rem 0.5rem; border-radius: 0 0 0.7rem 0.7rem; background: var(--surface); text-align: center; }
+.area b { display: block; }
+.area small { color: var(--quiet); }
+.area.full small { color: var(--warning); }
+.dragging, .dragging * { cursor: grabbing !important; }
+.ghost { position: fixed; z-index: 30; top: 0; left: 0; padding: 0.5rem 1rem; border: 1px solid var(--accent); border-radius: 0.6rem; background: var(--surface); font-weight: 600; pointer-events: none; }
+.drop-mark { position: fixed; z-index: 29; display: grid; place-items: center; border-radius: 0.6rem; background: var(--accent); font-weight: 600; pointer-events: none; }
+.drop-mark > span { position: relative; width: max-content; max-width: 22rem; padding: 0.35rem 0.8rem; border: 2px solid var(--accent); border-radius: 0.6rem; background: var(--surface); color: var(--ink); text-align: center; }
+.drop-mark.bad > span { border-color: var(--warning); color: var(--warning); }
+.drop-mark[data-how=""] > span { border-color: var(--line); color: var(--quiet); }
+.drop-mark:not([data-how="before"], [data-how="after"]) { border: 2px solid var(--accent); background: rgb(var(--pressed) / 0.45); }
+#arranger { display: flex; flex-direction: column; justify-content: center; gap: 0.5rem; padding-block: 0.5rem; border-color: var(--accent); }
+.arrange-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; }
+.arrange-row :is(button, select) { min-height: max(2.75rem, 40px); padding-inline: 0.8rem; }
+.arrange-row select { width: auto; }
+.arrange-row button:disabled { opacity: 0.4; cursor: default; }
+.arrange-row button:has(.icon) { display: inline-flex; align-items: center; gap: 0.35rem; }
+.arrange-row button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.arrange-row .arrow { min-width: max(2.75rem, 40px); font-size: 1.2rem; line-height: 1; }
+.arrange-row .said { flex: 1 1 10rem; min-width: 0; max-height: 2.7em; overflow: hidden; color: var(--quiet); font-size: 0.92rem; }
+.arrange-row .hint { color: var(--quiet); }
+.arrange-row .chip { border-style: dashed; touch-action: none; }
+.arrange-row .chip small { color: var(--accent); font-weight: 600; }
+.arrange-row > .primary { margin-left: auto; }
+.arrange-menu { position: fixed; inset: auto; margin: 0; padding: 0.4rem; border: 1px solid var(--accent); border-radius: 0.7rem; background: var(--surface); color: var(--ink); }
+.arrange-menu:popover-open { display: grid; gap: 0.2rem; max-height: calc(100vh - 1rem); overflow: auto; }
+.arrange-menu:popover-open:has(> :nth-child(8)) { grid-template-columns: 1fr 1fr; }
+.arrange-menu button { text-align: left; border-color: transparent; background: none; min-height: max(2.75rem, 40px); }
+.arrange-menu button:hover { background: rgb(var(--button) / 0.3); }
+.layout-text { height: fit-content; }
+.layout-text textarea { min-height: 14rem; padding: 0.6rem; border: 1px solid var(--line); border-radius: 0.6rem; background: rgb(var(--deeper) / 0.6); color: var(--ink); font: 0.95rem/1.4 ui-monospace, Consolas, monospace; }
+
+@media (max-width: 1000px) {
+  .arrange-row > .said { order: 9; flex: 1 0 100%; min-height: 1.4em; max-height: 1.4em; white-space: nowrap; text-overflow: ellipsis; }
+  .arrange-row { gap: 0.3rem 0.4rem; }
+  .arrange-row :is(button, select) { padding-inline: 0.6rem; }
+  .arrange-row .to-all { font-size: 0; gap: 0; min-width: 40px; justify-content: center; }
+  .arrange-row .to-all .icon { font-size: 1rem; width: 1.2rem; height: 1.2rem; }
+}
+/* A narrow header, or a deck made larger: the words that a picture or its neighbours can stand for go. */
+@media (min-aspect-ratio: 11/10) {
+  @container header (max-width: 95rem) { #contexts .icon { display: none; } #contexts button { padding-inline: 0.65rem; } }
+  @container header (max-width: 84rem) { .link .state { display: none; } }
+  @container header (max-width: 70rem) { #arrange > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } #contexts button { padding-inline: 0.4rem; } #fight-bar { min-width: 30rem; } }
+}
+
+/* Tall windows: the large view on top, over the full width, with the left and right column below. */
+@media (max-aspect-ratio: 11/10) {
+  main:is([data-columns="left centre"], [data-columns="centre right"], [data-columns="left right"]) { grid-template-columns: 1fr 1fr; }
+  main:is([data-columns="left centre"], [data-columns="centre right"]) > .column { grid-column: 1 / -1; }
+  main:is([data-columns="left"], [data-columns="right"], [data-columns="left right"]) { grid-template-rows: minmax(0, 1fr); }
+  header { grid-template-columns: minmax(6rem, 1fr) auto; }
+  #fight-bar { grid-row: 2; grid-column: 1 / -1; justify-self: center; }
+  body.arranging main { grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr); }
+  .arrange-row > .said { order: 9; flex: 1 0 100%; min-height: 1.4em; }
+  main[data-large="on"] { grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr) minmax(min-content, auto); }
+  main[data-large="on"] > #large { grid-column: 1 / -1; }
+  main[data-large="on"] .right { display: flex; }
+}

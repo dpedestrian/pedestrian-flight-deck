@@ -110,6 +110,151 @@ function gridDoors(cls, data, holds) {
   return { words, from, ofBase: entry.ofBase, grids };
 }
 
+// ---- Ships that loadRows (loadmaster.js) can make no rows of, as their grids do not stand upright or FleetYards.net gives no
+// place for them: the Hull series, the Railen, the 890 Jump and others. Each grid is planned by itself, and drawn lying flat.
+
+/** Words that tell where a grid is, in the order they are said. FleetYards.net's names for grids have some of them. */
+const GRID_WORDS = ['top', 'bottom', 'front', 'middle', 'rear', 'left', 'right', 'upper', 'lower', 'side', 'hangar', 'ramp', 'lift'];
+/** "bottom front left lower" for "hardpoint_cargogrid_bottom_front_left_lower", "hangar 1" for "hardpoint_cargogrid_hangar_001", or ''. */
+function gridWords(name) {
+  const parts = typeof name === 'string' ? name.split(/[^a-z0-9]+/) : [];
+  const [number] = parts.map((p) => (/^0*[1-9]\d?$/.test(p) ? String(Number(p)) : '')).filter(Boolean);
+  return [...GRID_WORDS.filter((w) => parts.includes(w)), ...(number ? [number] : [])].join(' ');
+}
+/** The two ends of something that runs in this direction, [across, height, along], or null if it is too far off all three. */
+function endsOf(direction) {
+  const sizes = (direction ?? []).map(Math.abs);
+  const most = Math.max(...sizes);
+  return most > 0.6 ? [['left', 'right'], ['upper', 'lower'], ['front', 'rear']][sizes.indexOf(most)] : null;
+}
+/** The middle of a grid and its own directions in the ship, each as [across, height, along], or null if they are not known. */
+function gridInShip({ pose }) {
+  const at = pose && [pose.across, pose.height, pose.along];
+  if (!at?.every(Number.isFinite)) return null;
+  const { x, y, z } = pose;
+  return [x, y, z].every((v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)) ? { at, x, y, z } : null;
+}
+/** The same direction or the opposite one, whichever goes from the first to the second of endsOf's words. */
+function fromFirst(direction) {
+  const [first] = endsOf(direction) ?? [];
+  if (!first) return direction;
+  const way = { left: direction[0], upper: -direction[1], front: direction[2] }[first];
+  return way < 0 ? direction.map((v) => -v) : direction;
+}
+/**
+ * Where a point of such a grid is in the ship: [across, height, along] in metres from the ship's middle, to the right, up and to the rear.
+ * `hold` is a grid of ownGrids' rows, and `cell` a point in it as the plan counts, [x, y, z] in cells: from the first of its `halves`, from
+ * the end it is filled from, and up from its floor. A box is from [x, y, z] to [x + dx, y + dy, z + dz]. Null if the grid's place is not known.
+ */
+function pointInShip(hold, cell) {
+  if (!hold.ship) return null;
+  const { at, x, y, z } = hold.ship;
+  const from = [cell[0] - hold.x / 2, cell[1] - hold.y / 2, cell[2] - hold.z / 2].map((v) => v * CELL);
+  return at.map((v, k) => v + x[k] * from[0] + y[k] * from[1] + z[k] * from[2]);
+}
+const FLAT_GAP = 3; // Cells between grids drawn side by side, so that none of them seems to touch another.
+const NEAR_M = 2; // Grids no further apart than this along the ship count as at the same place there.
+/**
+ * Rows for such a ship, in the form doorRows gives, to be planned the same way: { words, from, own: true, rows, note }.
+ * Every grid is a row by itself, filled from one end to the other, so no grid is in the way of another. Where the boxes stand on a wall across the
+ * ship, so that a grid's own up is along it (the Hull C), it is filled from the ship outwards. Grids behind each other that way are an inner and an
+ * outer one: rows with the same `pair`, their `depth` counted from the ship. The inner one can be reached with the outer one full, as DPedestrian told of the
+ * Hull C in December 2026: the player may have to get out, as the ship's tractor turrets do not see it well. So that is only a slight preference.
+ * The rows have `flat`: `at` is where a grid is in a drawing with all of them side by side, not where it is in the ship. Of a grid, `short` is its name for a list, `halves` the words for
+ * its two halves, and `way` has which side of other cargo is further out, the words for that edge, where it is filled from and the words for that edge.
+ * `ship` is its real place, for pointInShip. No direction is named that is not known.
+ */
+function ownGrids(holds) {
+  const capital = (words) => `${words[0].toUpperCase()}${words.slice(1)}`;
+  const all = holds.map((h, i) => ({ h, i, scu: h.x * h.y * h.z, ship: gridInShip(h) }));
+  const known = all.every((g) => g.ship);
+  const middle = [0, 1, 2].map((k) => (known ? all.reduce((sum, g) => sum + g.ship.at[k], 0) / all.length : 0));
+  const dot = (a, b) => a.reduce((sum, v, k) => sum + v * b[k], 0);
+  for (const g of all) {
+    const { h, ship } = g;
+    g.off = known ? ship.at.map((v, k) => v - middle[k]) : null;
+    let deep = h.x > h.y ? 'x' : 'y';
+    if (known && Math.abs(ship.z[2]) > 0.9) {
+      const away = [g.off[0], g.off[1], 0];
+      deep = Math.abs(dot(ship.x, away)) > Math.abs(dot(ship.y, away)) ? 'x' : 'y';
+      if (Math.abs(dot(ship[deep], away)) > 1) g.out = ship[deep].map((v) => v * Math.sign(dot(ship[deep], away)));
+    }
+    const wide = deep === 'x' ? 'y' : 'x';
+    g.size = [h[wide], h[deep]];
+    g.halves = endsOf(ship?.[wide])?.map((w) => `${w} half`) ?? ['one half', 'other half'];
+    const ends = endsOf(ship?.[deep]);
+    g.axes = ship ? { at: ship.at, x: fromFirst(ship[wide]), y: g.out ?? fromFirst(ship[deep]), z: ship.z } : null;
+    g.way = g.out ? ['', 'outer', 'Away from the ship', 'from the ship outwards', 'Towards the ship']
+      : ends ? ['', ends[1], `${capital(ends[1])} end`, `from the ${ends[0]} end`, `${capital(ends[0])} end`] : ['', 'next', '', 'from one end', ''];
+  }
+  const groups = [];
+  for (const g of all.sort((a, b) => (a.out ? dot(a.off, a.out) : 0) - (b.out ? dot(b.off, b.out) : 0) || a.i - b.i)) {
+    const isBehind = ([o]) => g.out && o.out && dot(g.out, o.out) > 0.98 && dot(g.off, g.out) - dot(o.off, o.out) > CELL
+      && Math.hypot(...g.off.map((v, k) => v - o.off[k] - g.out[k] * (dot(g.off, g.out) - dot(o.off, o.out)))) < HALF_CELL;
+    const inside = groups.find(isBehind);
+    if (inside) inside.push(g); else groups.push([g]);
+  }
+  // From the front of the ship to the rear, and there from left to right.
+  const alongs = [];
+  if (known) for (const v of groups.map(([g]) => g.ship.at[2]).sort((a, b) => a - b)) if (!alongs.length || v - alongs.at(-1) > NEAR_M) alongs.push(v);
+  const partOf = ([g]) => (known ? alongs.findLastIndex((v) => g.ship.at[2] >= v) : 0);
+  groups.sort((a, b) => partOf(a) - partOf(b) || (known ? a[0].off[0] - b[0].off[0] || b[0].off[1] - a[0].off[1] : a[0].i - b[0].i));
+  // Names: FleetYards' own if they tell the grids apart, else by where they are, else by how much they hold.
+  const apart = (names) => names.every(Boolean) && new Set(names).size === names.length;
+  let names = groups.map((own) => (own.length === 1 ? gridWords(own[0].h.name) : ''));
+  const named = apart(names);
+  if (!named && known) {
+    names = groups.map((own) => {
+      const [across, height] = own[0].off;
+      const far = Math.hypot(across, height);
+      const part = partOf(own);
+      return [far > HALF_CELL && Math.abs(height) > far * 0.3 && (height > 0 ? 'top' : 'bottom'), far > HALF_CELL && Math.abs(across) > far * 0.3 && (across < 0 ? 'left' : 'right'),
+        alongs.length === 2 ? ['front', 'rear'][part] : alongs.length > 2 && `part ${part + 1} from the front`].filter(Boolean).join(' ');
+    });
+  }
+  if (!named && !(known && names.every(Boolean))) names = groups.map(([g]) => `${g.scu} SCU`);
+  names = names.map((name, k) => {
+    const same = names.flatMap((n, j) => (n === name ? [j] : []));
+    return same.length > 1 ? `${name} ${same.indexOf(k) + 1} of ${same.length}` : name;
+  });
+  const single = groups.length === 1;
+  let [left, top, deepest, now] = [0, 0, 0, 0];
+  const rows = groups.flatMap((own, pair) => {
+    const name = single ? 'hold' : names[pair];
+    const wide = Math.max(...own.map((g) => g.size[0]));
+    // A new line for each part of the ship, or after a few if that is not known.
+    const line = known ? partOf(own) : Math.floor(pair / 4);
+    if (line !== now) { [left, top, deepest, now] = [0, top + deepest + FLAT_GAP, 0, line]; }
+    let deep = 0;
+    const list = own.map(({ h, i, size, way, halves, scu, axes }, rank) => {
+      const at = [left + (wide - size[0]) / 2, top + deep];
+      deep = at[1] - top + size[1] + FLAT_GAP;
+      const which = own.length === 1 ? '' : own.length === 2 ? ['inner', 'outer'][rank] : `${['first', 'second', 'third'][rank] ?? `${rank + 1}th`} from the ship`;
+      const words = single && !which ? 'the hold' : which ? `${name}, ${which} grid` : `${name} grid${!known && named ? ` (${scu} SCU)` : ''}`;
+      const hold = { index: String(i), words, whole: false, rank: 0, x: size[0], y: size[1], z: h.z, max_box: h.max_box, left: -size[0] * HALF_CELL, right: size[0] * HALF_CELL,
+        out: 'rear', way, at, size, floor: 0, open: ['rear', 'left', 'right'], halves, short: [name, which].filter(Boolean).join(' '), ship: axes };
+      return { name: capital(hold.short), pair, side: '', out: 'rear', flat: true, ...(which ? { depth: rank } : {}), holds: [hold] };
+    });
+    left += wide + FLAT_GAP;
+    deepest = Math.max(deepest, deep);
+    return list;
+  });
+  // In steps of about the length of a grid. If their places are not known, all are as far.
+  const far = (a, b) => (a === b ? 0 : known ? Math.round(Math.hypot(...rows[a].holds[0].ship.at.map((v, k) => v - rows[b].holds[0].ship.at[k]))) / 10 : 1);
+  for (const [i, row] of rows.entries()) {
+    row.room = i;
+    row.walk = rows.map((_, j) => far(i, j));
+    row.next = [...rows.keys()].filter((j) => j !== i).sort((a, b) => row.walk[a] - row.walk[b] || a - b);
+  }
+  const note = single || known ? null : `FleetYards.net does not say where these grids are on the ship${named ? ', and the numbers are its own' : ''}.`;
+  return { words: 'Each grid by itself', from: 'from FleetYards.net\'s grids', own: true, rows, note };
+}
+
+/** Who loads such a ship: 'station' if its loader does, which picks the grids itself, or 'hand'. The player's choice, or else as
+ *  DPedestrian told of the Hull C (December 2026): the station loads it, and by hand, from the cargo elevator outside, is for when that fails. */
+const STATION_LOADS = { misc_hull_c: true };
+const loadedBy = (cls, data, chosen) => (['hand', 'station'].includes(chosen) ? chosen : shipEntry(STATION_LOADS, cls, data) ? 'station' : 'hand');
+
 /** Ships whose cargo hangs under them, their grid above the boxes (on FleetYards.net's 3D models, December 2026). */
 const HANGING_SHIPS = { argo_raft: true, drak_golem_ox: true };
 const hangsUnder = (cls, data) => shipEntry(HANGING_SHIPS, cls, data) !== null;
@@ -132,6 +277,7 @@ const gridsOf = (data) => (typeof data?.grids_of === 'string' && data.grids_of ?
  * chooses. The player's own choice goes before everything, and what a source says before what was measured.
  */
 function shipEnd(cls, data, chosen, doors = null) {
+  if (doors?.own) return { end: 'doors', from: doors.from }; // Nothing to choose: see ownGrids.
   if (['front', 'rear', 'open'].includes(chosen)) return { end: chosen, from: 'chosen by you' };
   const like = (ofBase) => (ofBase ? `, for the ${gridsOf(data) ?? 'ship it is a version of'}` : '');
   if (doors) return { end: 'doors', from: doors.from + like(doors.ofBase) };

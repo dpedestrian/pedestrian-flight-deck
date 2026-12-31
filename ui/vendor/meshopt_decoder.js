@@ -1,7 +1,8 @@
 // Changed for Pedestrian Flight Deck, from js/meshopt_decoder_reference.js of meshoptimizer 1.3
-// (SHA-256 207f64595be3d5d0c0d728a981673c3fee8b4d9e671341831d556485d96de8dc). Two things only:
+// (SHA-256 207f64595be3d5d0c0d728a981673c3fee8b4d9e671341831d556485d96de8dc). Three things only:
 // - the two places that read numbers of any length stop at the end of the data (assert(b !== undefined)),
 //   where the original goes on for ever with a file that is cut off;
+// - decodeGltfBuffer takes only the three modes there are, where the original would also call something such as toString;
 // - MeshoptDecoder is a var and not exported, because modelworker.js loads this file with importScripts.
 
 // This file is part of meshoptimizer library and is distributed under the terms of MIT License.
@@ -459,13 +460,11 @@ MeshoptDecoder.decodeIndexSequence = (target, count, byteStride, source) => {
 };
 
 MeshoptDecoder.decodeGltfBuffer = (target, count, size, source, mode, filter) => {
-	const table = {
-		ATTRIBUTES: MeshoptDecoder.decodeVertexBuffer,
-		TRIANGLES: MeshoptDecoder.decodeIndexBuffer,
-		INDICES: MeshoptDecoder.decodeIndexSequence,
-	};
-	assert(table[mode] !== undefined);
-	table[mode](target, count, size, source, filter);
+	// Changed for the deck, see the top of this file.
+	if (mode === "ATTRIBUTES") MeshoptDecoder.decodeVertexBuffer(target, count, size, source, filter);
+	else if (mode === "TRIANGLES") MeshoptDecoder.decodeIndexBuffer(target, count, size, source);
+	else if (mode === "INDICES") MeshoptDecoder.decodeIndexSequence(target, count, size, source);
+	else throw new Error("unknown mode");
 };
 
 MeshoptDecoder.decodeGltfBufferAsync = (count, size, source, mode, filter) => {

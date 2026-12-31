@@ -1,11 +1,13 @@
 'use strict';
 
 // The hold in 3D, for the Load master view: the same step of the plan as the picture from above (drawHold in
-// app.js), to turn around and to go through box by box. Uses CELL and holdsIn from loadmaster.js. The first part
+// app.js), to turn around and to go through box by box. Uses CELL, NEXT_TO, GAP_DEPTH, holdsIn and inTheWay from loadmaster.js. The first part
 // is free of the page, so it can be checked in node; the second draws, on a canvas and only when something changed.
 //
-// What locks a box to its grid, as DPedestrian tested in the game: a box standing on it, or other boxes on all four
-// of its sides, however little each of them touches it. A free top alone does not help. Walls of the ship lock nothing.
+// What locks a box to its grid, as DPedestrian tested in the game: a box standing on it, or other boxes touching two opposite
+// sides of it, however small they are and however little they touch. A free top or a free way to the ramp does not help. The game
+// sometimes lets such a box go, but not reliably, so here it counts as locked. Walls of the ship lock nothing.
+// Going in, a box can snap into a place between two stacks if that is not too deep, see GAP_DEPTH in loadmaster.js.
 // A box that is not locked still needs a way out: past walls and other boxes, and not through a gap narrower than
 // itself. The deck knows the grids, not the walls around them. So the edge of a grid counts as no way out, except towards the
 // ramp, and on an open ship except at the front. If each grid has a door of its own ('doors'), except towards those.
@@ -18,9 +20,11 @@ const SIDES = [['front', 1, -1], ['rear', 1, 1], ['left', 0, -1], ['right', 0, 1
  * x goes from left to right, y from front to rear, z away from the grid's own floor (downwards if the boxes hang).
  * `out`: the side towards the ramp or the grid's own door, `open` those that lead out, and `seen` the grid as the plan has it.
  * `holds`: what `rows` was made from, for where the grids are along the ship. FleetYards.net gives the middle of each.
+ * Grids laid flat beside each other, with `flat` (see ownGrids in ships.js), are where that drawing has them.
  */
 function holdSpace(rows, holds, end, hangs = false) {
   const grids = rows.flatMap((row, r) => row.holds.map((h) => {
+    if (row.flat) return { index: h.index, row: r, at: [...h.at, h.floor], size: [...h.size, h.z], out: h.out, open: h.open, seen: h };
     const { along, height } = holds[Number.parseInt(h.index, 10)].place; // A part of a grid has a letter after the number.
     const z = height / CELL;
     const floor = hangs ? -z - h.z / 2 : z - h.z / 2;
@@ -80,9 +84,9 @@ function lookInto(scene, from, to) {
 }
 
 /**
- * What holds a box in, by the rule above: { free, locked, on: [solid], sides: [{ side, touch: [solid], by: [solid], edge }] }, solids by number.
+ * What holds a box in, by the rule above: { free, locked, on: [solid], sides: [{ side, touch: [solid], over: [solid], by: [solid], edge }] }, solids by number.
  * `touch`: the boxes against that side. `by`: those in the way there, with them. `edge`: the box would have to leave the
- * grids there, where the deck knows of no way out. `free`: not locked, and a side without both, so it goes straight out.
+ * grids there, where the deck knows of no way out. `over`: those of the stack there that make its place too deep to go down to. `free`: not locked, and a side without both, so it goes straight out.
  */
 function whatHolds(scene, n) {
   const { grid, at, size } = scene.solids[n];
@@ -97,27 +101,42 @@ function whatHolds(scene, n) {
     };
     // As much room beside it as the box is long that way, or it does not get out.
     const { found, within } = beside(size[axis]);
-    return { side, touch: found.length ? beside(0.5).found : [], by: found, edge: !within && !grid.open.includes(side) };
+    const over = () => {
+      const [a, b] = [[...from], [...to]];
+      if (way > 0) [a[axis], b[axis]] = [to[axis], to[axis] + NEXT_TO]; else [a[axis], b[axis]] = [from[axis] - NEXT_TO, from[axis]];
+      [a[2], b[2]] = [from[2] + GAP_DEPTH, scene.space.high[2]];
+      return b[2] - a[2] > TINY ? lookInto(scene, a, b).found : [];
+    };
+    return { side, touch: found.length ? beside(NEXT_TO).found : [], over: over(), by: found, edge: !within && !grid.open.includes(side) };
   });
-  return { free: !on.length && sides.some((s) => !s.edge && !s.by.length), locked: on.length > 0 || sides.every((s) => s.touch.length > 0), on, sides };
+  const locked = on.length > 0 || between(sides, 'touch') !== null;
+  return { free: !locked && sides.some((s) => !s.edge && !s.by.length), locked, on, sides };
 }
+/** The two opposite sides with something in the list `what`, or null. */
+const between = (sides, what) => [[sides[0], sides[1]], [sides[2], sides[3]]].find((two) => two.every((s) => s[what].length)) ?? null;
 
 /**
  * The order to take the solids `movers` out, everything else staying: { order: [solid], stuck: [solid] }, `stuck` being
  * those that never come free. `level`: a solid's turn, higher ones first. Within one, from the ramp inwards and stack by
- * stack. What is not free waits, and what holds it in goes first. Put in the other way round, each box goes to a place
- * that is still open, onto what is there already. `waits`: for a solid, others that have to go before it all the same.
+ * stack. What is not free waits, and what holds it in goes first. `waits`: for a solid, others that have to go before it all the same.
+ * `putIn`: the order the other way round is for putting them in, each to a place that is still open, onto what is there already. Then one
+ * may go in between two others, but only if there is no other way, and never too deep.
  */
-function orderOut(scene, movers, level, waits = () => []) {
+function orderOut(scene, movers, level, { waits = () => [], putIn = false } = {}) {
   const held = new Map(movers.map((n) => { const { on, sides } = whatHolds(scene, n); return [n, { on: [...on, ...waits(n)], sides }]; }));
   const holding = new Map(); // solid -> [the counts it is part of, and which one]
   const counts = new Map();
   for (const [n, { on, sides }] of held) {
-    const count = [on.length, ...sides.map((s) => (s.edge ? Infinity : s.by.length))];
+    const count = [on.length, ...sides.map((s) => (s.edge ? Infinity : s.by.length)), ...sides.map((s) => s.touch.length), ...sides.map((s) => s.over.length)];
     counts.set(n, count);
-    [on, ...sides.map((s) => s.by)].forEach((list, i) => list.forEach((o) => { if (!holding.has(o)) holding.set(o, []); holding.get(o).push([count, i]); }));
+    [on, ...sides.map((s) => s.by), ...sides.map((s) => s.touch), ...sides.map((s) => s.over)].forEach((list, i) => list.forEach((o) => { if (!holding.has(o)) holding.set(o, []); holding.get(o).push([count, i]); }));
   }
-  const isFree = (n) => { const c = counts.get(n); return c[0] === 0 && (c[1] === 0 || c[2] === 0 || c[3] === 0 || c[4] === 0); };
+  /** `snaps`: one that can only be put in between two others counts too. */
+  const isFree = (n, snaps = false) => {
+    const c = counts.get(n);
+    const shut = snaps ? 9 : 5; // Where the counts of `over` and `touch` begin.
+    return c[0] === 0 && (c[1] === 0 || c[2] === 0 || c[3] === 0 || c[4] === 0) && !(c[shut] && c[shut + 1]) && !(c[shut + 2] && c[shut + 3]);
+  };
   const place = new Map(movers.map((n) => {
     const { grid, at } = scene.solids[n];
     return [n, [grid.row, outwards(scene.solids[n]), at[grid.out === 'left' || grid.out === 'right' ? 1 : 0], at[2]]];
@@ -137,18 +156,19 @@ function orderOut(scene, movers, level, waits = () => []) {
       if (isFree(n)) { next = n; break; }
       ring.push(n);
     }
+    if (next === undefined && putIn) next = ring.find((n) => isFree(n, true));
     // None of this turn is free: the nearest free one of what holds them in, step by step.
     const seen = new Set(ring);
     for (let i = 0; next === undefined && i < ring.length; i += 1) {
       const { on, sides } = held.get(ring[i]);
-      for (const o of [...on, ...sides.flatMap((s) => s.by)]) {
+      for (const o of [...on, ...sides.flatMap((s) => [...s.by, ...s.touch, ...s.over])]) {
         if (seen.has(o) || !left.has(o)) continue;
-        if (isFree(o)) { next = o; break; }
+        if (isFree(o, putIn)) { next = o; break; }
         seen.add(o);
         ring.push(o);
       }
     }
-    if (next === undefined) next = [...left].find(isFree);
+    if (next === undefined) next = [...left].find((n) => isFree(n, putIn));
     if (next === undefined) break;
     order.push(next);
     left.delete(next);
@@ -168,7 +188,7 @@ function boxMoves(space, rows, step, loaded) {
     const turn = new Map(step.load.map((l, i) => [l.unit, i]));
     const scene = sceneOf(space, step.after);
     const isNew = (b) => turn.has(b.unit) && !had.has(b.unit);
-    const { order, stuck } = orderOut(scene, scene.solids.flatMap((s, n) => (isNew(s.box) ? [n] : [])), (n) => turn.get(scene.solids[n].box.unit));
+    const { order, stuck } = orderOut(scene, scene.solids.flatMap((s, n) => (isNew(s.box) ? [n] : [])), (n) => turn.get(scene.solids[n].box.unit), { putIn: true });
     const held = new Set(stuck.map((n) => scene.solids[n].box));
     return { start: step.after.filter((b) => !isNew(b) || held.has(b)), moves: order.reverse().map((n) => ({ box: scene.solids[n].box, what: 'load' })), stuck: [...held] };
   }
@@ -179,11 +199,7 @@ function boxMoves(space, rows, step, loaded) {
   const inWay = new Map(); // box -> [the boxes that are to be moved before it]
   if (step.blocks.length) {
     const holdOf = new Map(rows.flatMap((row) => row.holds.map((h) => [h.index, h])));
-    const rest = new Set(step.before.filter((b) => stay.has(b.unit)));
-    for (const open = [...wanted]; open.length && rest.size;) {
-      const p = open.pop();
-      for (const q of rest) if (holdsIn(q, p, holdOf)) { rest.delete(q); aside.add(q); open.push(q); }
-    }
+    inTheWay(step.before, [...new Set(wanted.map((b) => b.unit))], holdOf, aside);
     for (const p of [...wanted, ...aside]) inWay.set(p, [...aside].filter((q) => holdsIn(q, p, holdOf)));
   }
   const scene = sceneOf(space, step.before);
@@ -195,13 +211,13 @@ function boxMoves(space, rows, step, loaded) {
   const turn = new Map(units.map((unit, i) => [unit, i]));
   const numbers = new Map(scene.solids.map((s, n) => [s.box, n]));
   const { order, stuck } = orderOut(scene, scene.solids.flatMap((s, n) => (turn.has(s.box.unit) || aside.has(s.box) ? [n] : [])), (n) => turn.get(scene.solids[n].box.unit) ?? -1,
-    (n) => (inWay.get(scene.solids[n].box) ?? []).map((q) => numbers.get(q)));
+    { waits: (n) => (inWay.get(scene.solids[n].box) ?? []).map((q) => numbers.get(q)) });
   const moves = order.map((n) => ({ box: scene.solids[n].box, what: aside.has(scene.solids[n].box) ? 'aside' : 'out' }));
   if (stuck.length || !aside.size) return { start: step.before, moves, stuck: stuck.map((n) => scene.solids[n].box) };
   const kept = new Set(step.before.filter((b) => stay.has(b.unit) && !aside.has(b)).map(boxKey));
   const had = new Set(step.before.map((b) => b.unit));
   const then = sceneOf(space, step.after.filter((b) => had.has(b.unit))); // What is loaded here comes later.
-  const back = orderOut(then, then.solids.flatMap((s, n) => (kept.has(boxKey(s.box)) ? [] : [n])), () => 0);
+  const back = orderOut(then, then.solids.flatMap((s, n) => (kept.has(boxKey(s.box)) ? [] : [n])), () => 0, { putIn: true });
   return { start: step.before, moves: [...moves, ...back.order.reverse().map((n) => ({ box: then.solids[n].box, what: 'back' }))], stuck: back.stuck.map((n) => then.solids[n].box) };
 }
 /** The boxes to show at move `at` (from 1), with the one it is about: { boxes, now }. One going out is still there. */
@@ -402,6 +418,8 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
     node.addEventListener('click', act);
     return node;
   };
+  const flat = Boolean(rows[0].flat); // Grids laid flat side by side: no side in the picture is one of the ship.
+  const maybe = end === 'open' || flat;
   const whole = loaded ? step.after : step.before;
   const plan = boxMoves(space, rows, step, loaded);
   const isBack = plan.moves.some((m) => m.what === 'back' || m.what === 'aside');
@@ -410,7 +428,7 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
     : !loaded && !step.after.some((b) => b.unit === id) ? 'out'
     : loaded && step.load.some((l) => l.unit === id) ? 'new'
     : loaded && more.has(units[id].contract) ? 'more' : '');
-  const stateWords = (id) => (stateOf(id) === 'move' && end === 'open' ? 'May need moving' : HOLD_STATES[stateOf(id)] ?? '');
+  const stateWords = (id) => (stateOf(id) === 'move' && maybe ? 'May need moving' : HOLD_STATES[stateOf(id)] ?? '');
   const ids = [...new Set(whole.map((b) => b.unit))];
   const states = new Map(ids.map((id) => [id, stateOf(id)]));
   // Of a load in the way, only the boxes that are. The key below has one line for the whole load.
@@ -425,7 +443,7 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
   turns.setAttribute('aria-label', 'Turn the picture');
   const turn = (yaw, pitch) => { turnTo(holdSeen.view.yaw + yaw * TURN_STEP.yaw, holdSeen.view.pitch + pitch * TURN_STEP.pitch); };
   for (const [sign, label, yaw, pitch] of [['←', 'Turn left', 1, 0], ['→', 'Turn right', -1, 0], ['↑', 'Tilt up', 0, -1], ['↓', 'Tilt down', 0, 1]]) button(turns, sign, label, () => turn(yaw, pitch), label);
-  button(turns, 'Start view', 'start', () => { const { yaw, pitch } = startView(space); turnTo(yaw, pitch); }, end === 'open' ? 'Start view, from the rear' : end === 'doors' ? 'Start view, from the right and the rear' : `Start view, from the ${way}`);
+  button(turns, 'Start view', 'start', () => { const { yaw, pitch } = startView(space); turnTo(yaw, pitch); }, flat ? 'Start view' : end === 'open' ? 'Start view, from the rear' : end === 'doors' ? 'Start view, from the right and the rear' : `Start view, from the ${way}`);
   // Above the picture: with a long plan beside it, what is below may be out of sight.
   const walk = element('div', root);
   walk.className = 'walk';
@@ -456,7 +474,7 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
   hint.className = 'quiet';
   hint.id = 'hold3d-hint';
   canvas.setAttribute('aria-describedby', hint.id);
-  element('p', root, `A box is locked if something ${space.hangs ? 'hangs on' : 'stands on'} it or other boxes touch all four of its sides, as tested in the game. Walls lock nothing, but can be in the way. ${end === 'open' ? around ?? 'The deck does not know what is around the boxes: the front edge of a grid counts as no way out, the others as open.' : `The deck does not know the walls: the edge of a grid counts as no way out, except towards ${end === 'doors' ? 'its doors' : `the ${way}`}.`} Walls and struts of the ship are not drawn.`).className = 'quiet';
+  element('p', root, `A box is locked if something ${space.hangs ? 'hangs on' : 'stands on'} it or other boxes touch two opposite sides of it, as tested in the game. The game sometimes lets such a box go, but not reliably. Walls lock nothing, but can be in the way. ${flat ? 'The grids are laid flat side by side, not as they are on the ship. The deck does not know what is around them: it counts one side of each, the one it is filled from, as no way out and the others as open. That is its reading of FleetYards.net\'s places, not tested in the game.' : end === 'open' ? around ?? 'The deck does not know what is around the boxes: the front edge of a grid counts as no way out, the others as open.' : `The deck does not know the walls: the edge of a grid counts as no way out, except towards ${end === 'doors' ? 'its doors' : `the ${way}`}.`} Walls and struts of the ship are not drawn.`).className = 'quiet';
 
   let at = 0; // The move shown, 0 for the whole step.
   let chosen = null; // The box asked about.
@@ -495,15 +513,16 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
   /** What holds a box in, in words. */
   const holdWords = ({ free, locked, on, sides }) => {
     const open = sides.filter((s) => !s.edge && !s.by.length).map((s) => s.side);
-    const openWords = open.includes(end) ? `towards the ${way}` : `on its ${open.join(' and ')} side${open.length > 1 ? 's' : ''}`;
+    const openWords = flat ? `on ${open.length === 1 ? 'one side' : `${open.length} sides`}` : open.includes(end) ? `towards the ${way}` : `on its ${open.join(' and ')} side${open.length > 1 ? 's' : ''}`;
     if (free) return `Not locked: open ${openWords}.`;
     const beside = [...new Set(sides.flatMap((s) => s.by))];
     if (!locked) {
       const edges = sides.filter((s) => s.edge && !s.by.length).map((s) => s.side);
-      return ['Not locked, but with no clear way straight out.', beside.length && `In the way: ${list(beside)}.`, edges.length && `The grid ends at its ${edges.join(' and ')} side${edges.length > 1 ? 's' : ''}, where a wall may be.`].filter(Boolean).join(' ');
+      return ['Not locked, but with no clear way straight out.', beside.length && `In the way: ${list(beside)}.`, edges.length && !flat && `The grid ends at its ${edges.join(' and ')} side${edges.length > 1 ? 's' : ''}, where a wall may be.`].filter(Boolean).join(' ');
     }
-    return ['Locked.', on.length && `${space.hangs ? 'Hanging on it' : 'On top of it'}: ${list(on)}.`,
-      open.length ? `Otherwise it would be open ${openWords}.` : beside.length && `${sides.every((s) => s.touch.length) ? 'Beside it' : 'In the way beside it'}: ${list(beside)}.`].filter(Boolean).join(' ');
+    const two = between(sides, 'touch');
+    return ['Locked.', two && `Cargo touches it on two opposite sides: ${two.map((s) => list(s.touch)).join(' and ')}.`, on.length && `${space.hangs ? 'Hanging on it' : 'On top of it'}: ${list(on)}.`,
+      open.length ? `Otherwise it would be open ${openWords}.` : beside.length && !two && `In the way beside it: ${list(beside)}.`].filter(Boolean).join(' ');
   };
   /** Puts the words and the picture to what is chosen. */
   function show() {
@@ -522,7 +541,7 @@ function makeSolidHold(space, { rows, units, step, loaded, more, end, way, aroun
     if (chosen) parts.push(`${tagOf(chosen.unit)}, ${chosen.size} SCU ${units[chosen.unit].good} → ${units[chosen.unit].to}.`, holdWords(held));
     else if (at) {
       const { box, what } = plan.moves[at - 1];
-      const open = end === 'open';
+      const open = maybe;
       parts.push(`${isBack ? 'Move' : 'Box'} ${at} of ${total}: ${{ load: '', out: isBack ? 'out, ' : '', aside: open ? 'may need moving first, ' : 'move first, ', back: open ? 'back in place, if you moved it, ' : 'back in place, ' }[what]}${oneOf(box)} → ${units[box.unit].to}`);
     } else {
       if (total) parts.push(`${loaded ? 'All in place' : 'Before unloading'}: ${total} ${isBack ? 'moves' : total === 1 ? 'box' : 'boxes'}. Next box shows ${total === 1 ? 'it' : 'them one by one, in an order that works'}.`);
@@ -617,7 +636,8 @@ function holdColours(node, loads) {
     edges: { '': text(of('--tint'), 0.75), new: own('--accent'), more: own('--accent'), out: text(of('--good-rgb')), move: text(of('--warning-rgb')), now: own('--ink'), holds: text(of('--warning-rgb')) }, font: style.fontFamily };
 }
 
-/** A mark for each door, `deep` cells wide: [{ x: [from, to], y: [from, to], side, words }], beside the grids of its room. */
+/** A mark for each door, `deep` cells wide: [{ x: [from, to], y: [from, to], side, words, bare }], beside the grids of its room. `bare`: not drawn,
+ *  for a grid planned by itself of which the deck knows no side to be the way out. */
 function doorMarks(space, rows, deep) {
   const marks = [];
   for (const room of new Set(rows.map((row) => row.room))) {
@@ -628,7 +648,7 @@ function doorMarks(space, rows, deep) {
       const [from, to] = [low, high][axis];
       const place = [low, high];
       place[axis] = side === 'left' || side === 'front' ? [from - deep - 0.3, from - 0.3] : [to + 0.3, to + deep + 0.3];
-      marks.push({ x: place[0], y: place[1], side, words: rows[own[0].row].name.split(',')[0] });
+      marks.push({ x: place[0], y: place[1], side, words: rows[own[0].row].name.split(',')[0], bare: rows[own[0].row].flat && own[0].seen.way[1] !== 'outer' });
     }
   }
   return marks;
@@ -674,7 +694,7 @@ function paintHold(g, { width, height, sharp, scene, skins, marks, colours, rows
       g.lineWidth = 1;
       g.stroke();
     }
-    for (const { x: [x0, x1], y: [a, b] } of ends) {
+    for (const { x: [x0, x1], y: [a, b] } of ends.filter((mark) => !mark.bare)) {
       shape([px([x0, a, low[2]]), px([x1, a, low[2]]), px([x1, b, low[2]]), px([x0, b, low[2]])]);
       g.fillStyle = colours.ramp;
       g.fill();
@@ -868,7 +888,7 @@ function paintHold(g, { width, height, sharp, scene, skins, marks, colours, rows
   const middle = px(centre);
   // The names of the ends also keep off the marks of doors.
   const kept = end !== 'doors' ? solids : [...solids, ...ends.map(({ x: [x0, x1], y: [a, b] }) => [px([x0, a, low[2]]), axes[0].map((v) => v * (x1 - x0)), axes[1].map((v) => v * (b - a))])];
-  for (const [name, y, sign] of [['front', low[1], -1], ['rear', high[1], 1]]) {
+  for (const [name, y, sign] of rows[0].flat ? [] : [['front', low[1], -1], ['rear', high[1], 1]]) {
     const isRamp = name === end;
     const words = isRamp ? `${way === 'ramp' ? 'Ramp' : 'Opening'} · ${name} of the ship` : `${name === 'front' ? 'Front' : 'Rear'} of the ship`;
     const size = isRamp ? 14 : 13;
@@ -890,8 +910,22 @@ function paintHold(g, { width, height, sharp, scene, skins, marks, colours, rows
     if (isRamp) plate(words, x, v, size, colours.rampRim, true);
     else { write(words, x, v, size, colours.quiet); taken.push([x, v, w, h]); }
   }
+  // Which grid is which, if they are laid flat: beside it on the viewer's side, or on its floor. Those with boxes first.
+  if (rows[0].flat) {
+    const full = new Set(scene.solids.map((s) => s.grid.index));
+    for (const { index, row, at: [x, y], size: [dx, dy] } of [...space.grids].sort((a, b) => full.has(b.index) - full.has(a.index))) {
+      const words = rows[row].name;
+      const [w, h] = [wide(words) * 11 + 10, 18];
+      const spots = [[x + dx / 2, near[1] > 0 ? y + dy + 1.5 : y - 1.5], [near[0] > 0 ? x + dx + 1.5 : x - 1.5, y + dy / 2], [x + dx / 2, y + dy / 2], [x + dx / 2, near[1] > 0 ? y - 1.5 : y + dy + 1.5]]
+        .map(([a, b]) => px([a, b, low[2]])).map(([a, b]) => [Math.max(w / 2 + 3, Math.min(width - w / 2 - 3, a)), Math.max(h / 2 + 3, Math.min(height - h / 2 - 3, b))])
+        .filter(([a, b]) => clear(a, b, w, h));
+      const onBoxes = ([a, b]) => [-0.5, 0, 0.5].some((s) => [-0.5, 0.5].some((t) => solidAt(scene, pointAt(a + s * w, b + t * h), near) >= 0));
+      const spot = spots.find((s) => !onBoxes(s)) ?? (full.has(index) ? spots[0] : null);
+      if (spot) plate(words, ...spot, 11, colours.rim);
+    }
+  }
   // Which room is which, at the doors on the viewer's side.
-  if (end === 'doors') {
+  else if (end === 'doors') {
     const facing = { left: near[0] < -0.2, right: near[0] > 0.2, front: near[1] < 0, rear: near[1] > 0 };
     for (const { x, y, side, words } of ends.filter((mark) => facing[mark.side]).sort((a, b) => b.words.length - a.words.length)) {
       const out = { left: [-1.6, 0], right: [1.6, 0], front: [0, -1.4], rear: [0, 1.4] }[side];

@@ -1,6 +1,7 @@
 //! Looks up contracts and stations on the Star Citizen Wiki (api.star-citizen.wiki), for the
 //! Contracts window: who a contract is for, its reputation, its largest box, and which stations
-//! have a freight elevator or a loading dock.
+//! have a freight elevator or a loading dock. The list of stations also gives the markers a ship can
+//! jump to and the stars, planets and moons, for the way to an asteroid belt and for saved places.
 //!
 //! Off by default: the deck calls this only when the player turned on the wiki lookup in Settings.
 //! Stations come as whole lists, the same for everyone. A contract is asked for by the id of its
@@ -28,6 +29,8 @@ const MAX_BYTES: u64 = 8 << 20;
 const PLACE_TYPES: [&str; 4] = ["Manmade", "Manmade_VisibleOnInteraction", "LandingZone", "Outpost"];
 /// Outposts are 5 pages of 200. More than this is not the list the deck expects.
 const MAX_PAGES: u32 = 15;
+/// What a jump can't go through, and what turns under a saved place. All of them fit on one page.
+const BODY_TYPES: &str = "Star,Planet,Moon";
 /// The wiki allows 60 requests a minute.
 const PAUSE: Duration = Duration::from_millis(1100);
 const MAX_TEXT: usize = 80;
@@ -54,6 +57,43 @@ pub struct Place {
     /// The largest hangar and landing pad listed there: "XS" to "XL".
     pub hangar: Option<&'static str>,
     pub pad: Option<&'static str>,
+}
+
+/// A marker in space that a ship can jump to: a station, or a Lagrange point without one. In metres.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Marker {
+    pub name: String,
+    pub system: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// The wiki calls it a quantum destination.
+    pub quantum: bool,
+}
+
+/// A star, planet or moon, in metres.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Body {
+    pub name: String,
+    pub system: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// Its surface, from its middle.
+    pub radius: f64,
+    /// How far from its middle a jump is blocked: a little above the surface.
+    pub blocks: f64,
+    pub moon: bool,
+    /// The wiki calls it a quantum destination.
+    pub quantum: bool,
+}
+
+/// What the window keeps of the wiki's lists of locations.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Lists {
+    pub places: Vec<Place>,
+    pub markers: Vec<Marker>,
+    pub bodies: Vec<Body>,
 }
 
 const SIZES: [&str; 5] = ["XS", "S", "M", "L", "XL"];
@@ -103,6 +143,8 @@ struct RawPosition {
     system: String,
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    qt_valid: bool,
     #[serde(default, rename = "type")]
     kind: String,
     parent_uuid: Option<String>,
@@ -116,6 +158,18 @@ struct RawLocation {
     uuid: String,
     #[serde(default)]
     amenities: Vec<Amenity>,
+}
+
+#[derive(Deserialize)]
+struct RawBody {
+    uuid: String,
+    size: Option<f64>,
+    quantum_travel: Option<RawTravel>,
+}
+
+#[derive(Deserialize)]
+struct RawTravel {
+    obstruction_radius: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +222,43 @@ pub fn version() -> Result<String, String> {
     plain(&found.data.code).ok_or_else(|| "no game version".into())
 }
 
+fn shown(p: &RawPosition) -> bool {
+    !p.hidden && [p.x, p.y, p.z].iter().all(|axis| axis.is_finite())
+}
+
+/// Far more than the wiki has (77 markers, 32 bodies): the page tries every pair of markers, so a wrong answer must not be huge.
+const MOST_POSITIONS: usize = 500;
+
+/// The markers in space. Not the comm arrays: they stand beside a planet, which is a marker itself, and there are
+/// many. The wiki hides a Lagrange point that has a station, so the points shown are those without one.
+fn markers(positions: &[RawPosition]) -> Vec<Marker> {
+    let station = |p: &RawPosition| p.kind.starts_with("Manmade") && p.qt_valid && !p.name.starts_with("Comm Array");
+    let point = |p: &RawPosition| p.kind == "LagrangePoint" && !p.name.contains('-');
+    positions
+        .iter()
+        .filter(|p| shown(p) && (station(p) || point(p)))
+        .filter_map(|p| Some(Marker { name: plain(&p.name)?, system: plain(&p.system)?, x: p.x, y: p.y, z: p.z, quantum: p.qt_valid }))
+        .take(MOST_POSITIONS)
+        .collect()
+}
+
+/// The stars, planets and moons of which the wiki has both position and size.
+fn bodies(positions: &[RawPosition], sizes: Vec<RawBody>) -> Vec<Body> {
+    let sizes: HashMap<String, RawBody> = sizes.into_iter().map(|b| (b.uuid.clone(), b)).collect();
+    let good = |metres: &f64| metres.is_finite() && *metres > 0.0;
+    positions
+        .iter()
+        .filter(|p| shown(p) && BODY_TYPES.split(',').any(|kind| p.kind == kind))
+        .filter_map(|p| {
+            let size = sizes.get(&p.uuid)?;
+            let radius = size.size.filter(good)?;
+            let blocks = size.quantum_travel.as_ref().and_then(|t| t.obstruction_radius).filter(good).unwrap_or(radius);
+            Some(Body { name: plain(&p.name)?, system: plain(&p.system)?, x: p.x, y: p.y, z: p.z, radius, blocks, moon: p.kind == "Moon", quantum: p.qt_valid })
+        })
+        .take(MOST_POSITIONS)
+        .collect()
+}
+
 fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> {
     let amenities: HashMap<String, Vec<Amenity>> = locations.into_iter().map(|l| (l.uuid, l.amenities)).collect();
     let bodies: HashMap<String, (f64, f64, bool)> = positions
@@ -189,7 +280,7 @@ fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> 
     };
     positions
         .into_iter()
-        .filter(|p| !p.hidden && [p.x, p.y, p.z].iter().all(|axis| axis.is_finite()))
+        .filter(shown)
         .filter_map(|p| {
             let here = amenities.get(&p.uuid)?; // Else not one of PLACE_TYPES.
             let has = |name: &str| here.iter().any(|a| a.name.ends_with(name));
@@ -213,8 +304,8 @@ fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> 
         .collect()
 }
 
-/// Every station, city and outpost: about ten requests.
-pub fn places() -> Result<Vec<Place>, String> {
+/// Every station, city and outpost, the markers in space, and the stars, planets and moons: about eleven requests.
+pub fn lists() -> Result<Lists, String> {
     let agent = web::wiki_agent(TIMEOUT);
     let positions: Answer<Vec<RawPosition>> = answer(&get(&agent, "locations/positions")?)?;
     let mut locations = Vec::new();
@@ -231,11 +322,16 @@ pub fn places() -> Result<Vec<Place>, String> {
             page += 1;
         }
     }
+    std::thread::sleep(PAUSE);
+    let path = format!("locations?filter%5Btype_name%5D={BODY_TYPES}&page%5Bsize%5D=200");
+    let sizes: Answer<Vec<RawBody>> = answer(&get(&agent, &path)?)?;
+    let markers = markers(&positions.data);
+    let bodies = bodies(&positions.data, sizes.data);
     let places = join(positions.data, locations);
     if places.is_empty() {
         return Err("no stations in its answer".into());
     }
-    Ok(places)
+    Ok(Lists { places, markers, bodies })
 }
 
 fn contract_from(raw: RawContract) -> Contract {
@@ -364,7 +460,7 @@ mod tests {
 
     #[test]
     fn joins_stations_and_their_facilities() {
-        let at = |uuid: &str, name: &str, hidden| RawPosition { uuid: uuid.into(), name: name.into(), system: "pyro".into(), hidden, kind: String::new(), parent_uuid: None, x: 1.0, y: 2.0, z: 3.0 };
+        let at = |uuid: &str, name: &str, hidden| RawPosition { uuid: uuid.into(), name: name.into(), system: "pyro".into(), hidden, qt_valid: true, kind: String::new(), parent_uuid: None, x: 1.0, y: 2.0, z: 3.0 };
         let with = |uuid: &str, names: &[&str]| RawLocation { uuid: uuid.into(), amenities: names.iter().map(|n| Amenity { name: (*n).into() }).collect() };
         let places = join(
             vec![at("a", "Station A", false), at("b", "Station B", false), at("c", "Clinic", false), at("d", "Hidden", true), at("e", "<= UNINITIALIZED =>", false)],
@@ -399,6 +495,32 @@ mod tests {
     }
 
     #[test]
+    fn finds_markers_and_bodies() {
+        let json = r#"{"data":[
+            {"uuid":"s","name":"Made Star","system":"made","type":"Star","qt_valid":false,"x":0,"y":0,"z":0},
+            {"uuid":"p","name":"Made One","system":"made","type":"Planet","qt_valid":true,"x":9e9,"y":0,"z":0},
+            {"uuid":"m","name":"Made Moon","system":"made","type":"Moon","qt_valid":true,"x":9.1e9,"y":0,"z":0},
+            {"uuid":"n","name":"No Size","system":"made","type":"Moon","x":9.2e9,"y":0,"z":0},
+            {"uuid":"a","name":"MAD-L1 Station","system":"made","type":"Manmade_VisibleOnInteraction","qt_valid":true,"x":1,"y":2,"z":3},
+            {"uuid":"b","name":"No Marker","system":"made","type":"Manmade","qt_valid":false,"x":1,"y":2,"z":3},
+            {"uuid":"c","name":"Comm Array 1","system":"made","type":"Manmade","qt_valid":true,"x":1,"y":2,"z":3},
+            {"uuid":"d","name":"Hidden","system":"made","type":"Manmade","hidden":true,"qt_valid":true,"x":1,"y":2,"z":3},
+            {"uuid":"e","name":"Post","system":"made","type":"Outpost","qt_valid":true,"x":1,"y":2,"z":3},
+            {"uuid":"f","name":"MAD L1","system":"made","type":"LagrangePoint","hidden":true,"x":1,"y":2,"z":3},
+            {"uuid":"g","name":"MAD L2","system":"made","type":"LagrangePoint","x":4,"y":5,"z":6},
+            {"uuid":"h","name":"MAD L2-A","system":"made","type":"LagrangePoint","x":4,"y":5,"z":7}]}"#;
+        let positions = answer::<Vec<RawPosition>>(json.as_bytes()).unwrap().data;
+        let found: Vec<_> = markers(&positions).into_iter().map(|m| (m.name, m.quantum, m.z)).collect();
+        assert_eq!(found, [("MAD-L1 Station".into(), true, 3.0), ("MAD L2".into(), false, 6.0)]);
+
+        let json = r#"{"data":[{"uuid":"s","size":700,"quantum_travel":{"obstruction_radius":730}},
+            {"uuid":"p","size":100,"quantum_travel":{"obstruction_radius":0}},{"uuid":"m","size":30,"quantum_travel":null},
+            {"uuid":"n","size":null},{"uuid":"nowhere","size":5}]}"#;
+        let found: Vec<_> = bodies(&positions, answer::<Vec<RawBody>>(json.as_bytes()).unwrap().data).into_iter().map(|b| (b.name, b.radius, b.blocks, b.moon, b.quantum)).collect();
+        assert_eq!(found, [("Made Star".into(), 700.0, 730.0, false, false), ("Made One".into(), 100.0, 100.0, false, true), ("Made Moon".into(), 30.0, 30.0, true, true)]);
+    }
+
+    #[test]
     fn takes_only_plain_names_and_ids() {
         assert_eq!(plain(" Dudley & Daughters "), Some("Dudley & Daughters".into()));
         for bad in ["", "<b>x</b>", "[Location|Address]", "~mission(Owner)", "a\nb", &"x".repeat(MAX_TEXT + 1)] {
@@ -419,7 +541,7 @@ mod tests {
         assert_eq!(contract(unlisted, "No contract has this title").unwrap(), None);
         let patrol = contract(unlisted, "See What’s Out There").unwrap().unwrap();
         assert!(patrol.by_title && patrol.giver.as_deref() == Some("Headhunters") && patrol.reputation.len() == 1, "{patrol:?}");
-        let places = places().unwrap();
+        let Lists { places, markers, bodies } = lists().unwrap();
         let gaslight = places.iter().find(|p| p.name == "Gaslight").unwrap();
         assert!(gaslight.elevator && gaslight.dock && gaslight.system == "pyro");
         assert_eq!((gaslight.hangar, gaslight.pad), (Some("L"), Some("M")));
@@ -429,6 +551,14 @@ mod tests {
         let high_course = places.iter().find(|p| p.name.starts_with("HUR-L5")).unwrap();
         assert!(high_course.local.is_some_and(|[x, _]| x.abs() > 1e5), "{high_course:?}");
         assert!(places.iter().any(|p| p.name == "Brio's Breaker Yard"));
-        println!("{} places", places.len());
+        assert!(markers.iter().any(|m| m.name.starts_with("HUR-L5 ") && m.quantum) && markers.iter().any(|m| m.name == "CRU L2" && !m.quantum), "{markers:?}");
+        let hurston = bodies.iter().find(|b| b.name == "Hurston").unwrap();
+        assert!(hurston.radius == 1e6 && hurston.blocks > hurston.radius && hurston.quantum, "{hurston:?}");
+        assert!(["stanton", "pyro", "nyx"].iter().all(|s| bodies.iter().any(|b| b.system == *s && b.radius > 1e8)));
+        println!("{} places, {} markers, {} bodies", places.len(), markers.len(), bodies.len());
+        // For the check of the window's side: `WIKI_OUT=<file>`.
+        if let Ok(file) = std::env::var("WIKI_OUT") {
+            std::fs::write(file, serde_json::to_vec(&Lists { places, markers, bodies }).unwrap()).unwrap();
+        }
     }
 }

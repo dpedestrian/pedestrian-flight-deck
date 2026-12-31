@@ -73,9 +73,13 @@ pub struct Hold {
     /// not used: they disagree with maxContainerSize and the game (a 2 SCU maximum for the Cutlass
     /// main grid, a 32 SCU minimum for the Hull C, which takes smaller boxes too).
     pub max_box: u32,
+    /// FleetYards' name for it, such as "hardpoint_cargogrid_top_front_left_upper", if it is short and plain.
+    pub name: Option<String>,
     /// Where it is in the ship, or none if FleetYards does not say or it does not stand upright: the
     /// Hull C, for one, carries its boxes outside, on their sides.
     pub place: Option<HoldPlace>,
+    /// Where it is and how it is turned, however that is, or none if FleetYards does not say.
+    pub pose: Option<HoldPose>,
 }
 
 /// The middle of a cargo grid, in metres from the middle of the ship.
@@ -88,6 +92,18 @@ pub struct HoldPlace {
     pub height: f64,
     /// Whether the grid is a quarter turn round: its `x` is along the ship, and its `y` across.
     pub turned: bool,
+}
+
+/// The middle of a grid, as in `HoldPlace`, and where its own `x`, `y` and up (`z`) point in the ship:
+/// [across, height, along], each of length 1. Unlike `HoldPlace` it tells an upside-down grid from an upright one.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HoldPose {
+    pub across: f64,
+    pub along: f64,
+    pub height: f64,
+    pub x: [f64; 3],
+    pub y: [f64; 3],
+    pub z: [f64; 3],
 }
 
 #[derive(Deserialize)]
@@ -120,6 +136,8 @@ struct Door {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawHold {
+    #[serde(default)]
+    name: Option<String>,
     capacity: f64,
     dimensions: Dimensions,
     #[serde(default)]
@@ -150,6 +168,8 @@ struct Page {
 }
 
 const CELL_M: f64 = 1.25;
+/// The longest name of a grid that is passed on. FleetYards' longest is 65 characters (December 2026).
+const MAX_NAME: usize = 120;
 
 fn cells(metres: f64) -> u32 {
     (metres / CELL_M).round().max(0.0) as u32
@@ -165,6 +185,30 @@ fn hold_place(position: Option<&[f64]>, orientation: Option<&[f64]>) -> Option<H
     let straight = |part: f64| part.abs() > 0.99;
     let turned = straight(across_to_along);
     (straight(up) && (turned || straight(across_stays))).then_some(HoldPlace { across, along, height, turned })
+}
+
+/// The same for a grid turned any way. None if FleetYards does not say.
+fn hold_pose(position: Option<&[f64]>, orientation: Option<&[f64]>) -> Option<HoldPose> {
+    let &[across, height, along] = position? else { return None };
+    let &[x, y, z, w] = orientation? else { return None };
+    if (x * x + y * y + z * z + w * w - 1.0).abs() > 0.01 {
+        return None; // Not a turn.
+    }
+    Some(HoldPose {
+        across,
+        along,
+        height,
+        x: [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)],
+        y: [2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)],
+        z: [2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)],
+    })
+}
+
+/// A grid's name as the window gets it: the window only looks for words such as "left" in it.
+fn hold_name(name: Option<&str>) -> Option<String> {
+    let name = name?.to_ascii_lowercase();
+    let plain = !name.is_empty() && name.len() <= MAX_NAME && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    plain.then_some(name)
 }
 
 /// The ends of the ship that the names of its doors give: "hardpoint_door_rear", "hardpoint_front_ramp".
@@ -219,7 +263,9 @@ fn ship_cargo(model: Model, wanted: &str) -> ShipCargo {
             y: cells(h.dimensions.y),
             z: cells(h.dimensions.z),
             max_box: h.max_container_size.as_ref().map_or(32, |s| s.size.round() as u32),
+            name: hold_name(h.name.as_deref()),
             place: hold_place(h.position.as_deref(), h.orientation.as_deref()),
+            pose: hold_pose(h.position.as_deref(), h.orientation.as_deref()),
         })
         .collect();
     let dock = match model.metrics.dock_size.as_deref() {
@@ -366,8 +412,9 @@ mod tests {
         assert_eq!(ship.scu, 46.0);
         assert_eq!(ship.dock, Some("S"));
         assert_eq!(ship.ramps, ["rear"]);
-        assert_eq!(ship.holds[0], Hold { scu: 40.0, x: 4, y: 5, z: 2, max_box: 16, place: Some(HoldPlace { across: 0.0, along: 4.5, height: -2.0, turned: false }) });
-        assert_eq!(ship.holds[1], Hold { scu: 6.0, x: 1, y: 3, z: 2, max_box: 2, place: None });
+        assert_eq!(ship.holds[0], Hold { scu: 40.0, x: 4, y: 5, z: 2, max_box: 16, name: Some("hardpoint_cargogrid_main".into()), place: Some(HoldPlace { across: 0.0, along: 4.5, height: -2.0, turned: false }),
+            pose: Some(HoldPose { across: 0.0, along: 4.5, height: -2.0, x: [-1.0, 0.0, 0.0], y: [0.0, 0.0, -1.0], z: [0.0, 1.0, 0.0] }) });
+        assert_eq!(ship.holds[1], Hold { scu: 6.0, x: 1, y: 3, z: 2, max_box: 2, name: None, place: None, pose: None });
     }
 
     #[test]
@@ -389,6 +436,33 @@ mod tests {
         assert_eq!(turned([0.0, 0.0, 0.4, 0.92]), None); // The Hull B's, at an angle.
         assert_eq!(hold_place(None, Some(&[0.0, 0.0, 0.0, 1.0])), None);
         assert_eq!(hold_place(at, None), None);
+    }
+
+    #[test]
+    fn tells_how_holds_are_turned() {
+        let at = Some([1.0, 2.0, 3.0].as_slice());
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(hold_pose(None, Some(&[h, 0.0, 0.0, h])), None);
+        assert_eq!(hold_pose(at, Some(&[0.0, 0.0, 0.0, 0.0])), None);
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-9);
+        let up = |q: [f64; 4]| hold_pose(at, Some(&q)).unwrap().z;
+        assert!(near(up([0.0, 0.0, 0.0, 1.0]), [0.0, 1.0, 0.0]) && near(up([0.0, 0.0, 1.0, 0.0]), [0.0, -1.0, 0.0])); // Upright, and upside down.
+        // A quarter turn about the axis across the ship: up is to the rear.
+        let pose = hold_pose(at, Some(&[h, 0.0, 0.0, h])).unwrap();
+        assert_eq!((pose.across, pose.height, pose.along), (1.0, 2.0, 3.0));
+        assert!(near(pose.x, [1.0, 0.0, 0.0]) && near(pose.y, [0.0, -1.0, 0.0]) && near(pose.z, [0.0, 0.0, 1.0]));
+        // About the ship's length: up is to the left.
+        let pose = hold_pose(at, Some(&[0.0, 0.0, h, h])).unwrap();
+        assert!(near(pose.x, [0.0, 1.0, 0.0]) && near(pose.y, [0.0, 0.0, 1.0]) && near(pose.z, [-1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn passes_on_plain_names_only() {
+        assert_eq!(hold_name(Some("hardpoint_Cargo-grid_01")).as_deref(), Some("hardpoint_cargo-grid_01"));
+        for name in ["", "cargo grid", "<b>", "lädt", "a".repeat(MAX_NAME + 1).as_str()] {
+            assert_eq!(hold_name(Some(name)), None, "{name}");
+        }
+        assert_eq!(hold_name(None), None);
     }
 
     #[test]

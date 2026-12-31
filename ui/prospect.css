@@ -1,0 +1,307 @@
+/* The panel "Jump and scan" (prospect.js). Everything in it is sized by the panel itself (cqw, cqh), so it fills a
+   narrow column, a short form and two columns alike. Look A: one number in the middle. Look B: a picture of the way. */
+.column .panel.prospect { flex: var(--share, 1) 1 var(--need, var(--room, 13.5rem)); min-height: 0; gap: 0.5rem; overflow: hidden; }
+.column .panel.prospect[data-form="short"] { flex: 0 0 9.8rem; }
+.pp-head { flex: none; container: pp-head / inline-size; display: flex; align-items: center; gap: 0.4rem; }
+.pp-head button { min-height: 2.1rem; padding: 0.1rem 0.75rem; border-radius: 0.5rem; }
+.pp-steps { display: flex; margin-right: auto; border: 1px solid var(--line); border-radius: 0.6rem; background: rgb(var(--deeper) / 0.5); }
+.pp-steps button { border-color: transparent; background: none; color: var(--quiet); }
+.pp-steps button:hover { background: rgb(var(--button) / 0.3); }
+.pp-steps [aria-pressed="true"], .pp-steps [aria-pressed="true"]:hover { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.pp-head .pp-list, .pp-head .pp-info { display: flex; align-items: center; gap: 0.35rem; padding-inline: 0.5rem; }
+.pp-head :is(.pp-info, .pp-look) { position: relative; border-color: transparent; background: none; color: var(--quiet); }
+.pp-head .pp-look { display: flex; align-items: center; padding-inline: 0.5rem; }
+.pp-head :is(.pp-info, .pp-look):hover { background: rgb(var(--button) / 0.3); }
+@container pp-head (max-width: 17rem) {
+  .pp-steps button { padding-inline: 0.5rem; }
+  .pp-head .pp-list { padding-inline: 0.35rem; }
+  .pp-head :is(.pp-info, .pp-look) { padding-inline: 0.25rem; }
+}
+/* A reader has had nothing for a long time: one small dot, and the window behind the button tells more. */
+.pp-info[data-silent="true"]::after { content: ""; position: absolute; top: 0.25rem; right: 0.25rem; width: 0.6rem; height: 0.6rem; border: 0.12rem solid var(--page); border-radius: 50%; background: var(--warning); }
+
+.pp-room { container-type: size; flex: 1 1 0; min-height: 0; position: relative; overflow: hidden; }
+.pp-body { box-sizing: border-box; height: 100%; position: relative; display: flex; flex-direction: column; justify-content: center; gap: 0.35rem; overflow: hidden; }
+.pp-body p { margin: 0; }
+.pp-num { font-variant-numeric: tabular-nums; }
+/* The one thing to read: as large as the panel allows. --n is its width in characters, --tall its share of the height. */
+.pp-big { display: flex; align-items: baseline; justify-content: center; gap: 0.18em; font-size: clamp(1.3rem, min(var(--tall, 42) * 1cqh, 168cqw / var(--n, 8)), 11rem); line-height: 1; font-weight: 600; white-space: nowrap; }
+.pp-big small { font-size: max(0.45em, 0.95rem); font-weight: 400; color: var(--quiet); }
+.pp-big .icon { align-self: center; width: 0.95em; height: 0.95em; stroke-width: 2.4; }
+.pp-label { text-align: center; color: var(--quiet); font-size: clamp(0.95rem, 9cqh, 1.6rem); line-height: 1.15; }
+.pp-sub { text-align: center; font-size: clamp(1rem, 11cqh, 2rem); line-height: 1.15; }
+.pp-sub small { margin-left: 0.25em; font-size: max(0.8em, 0.95rem); color: var(--quiet); }
+.pp-mid { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 0.3rem; }
+.pp-note { white-space: nowrap; display: flex; align-items: center; justify-content: center; gap: 0.3rem; color: var(--warning); font-weight: 600; font-size: 0.95rem; }
+/* A list that looks like the word it shows. */
+.pp-pick { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
+.pp-pick select { appearance: none; field-sizing: content; width: auto; max-width: 100%; min-height: 2rem; padding: 0.1rem 1.5rem 0.1rem 0.5rem; border-color: transparent; border-radius: 0.45rem; background: none; text-overflow: ellipsis; cursor: pointer; }
+.pp-pick select:hover { background: rgb(var(--button) / 0.3); }
+.pp-pick::after { content: ""; position: absolute; right: 0.6rem; top: 50%; width: 0.42rem; height: 0.42rem; border: solid var(--quiet); border-width: 0 0.12rem 0.12rem 0; transform: translateY(-75%) rotate(45deg); pointer-events: none; }
+.pp-top { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0 0.6rem; }
+.pp-ask { flex: none; display: flex; align-items: center; gap: 0.4rem; }
+.pp-body > .pp-pick { align-self: center; flex: none; }
+.pp-way { flex: none; display: flex; align-items: center; justify-content: center; min-width: 0; }
+.pp-way > .icon { color: var(--quiet); }
+.pp-body button.pp-quiet { align-self: center; min-height: 2rem; padding: 0.1rem 0.8rem; font-size: 0.95rem; }
+.pp-foot { flex: none; display: flex; align-items: center; justify-content: center; gap: 0.2rem 0.8rem; min-width: 0; }
+.pp-foot > .pp-name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The marker to aim at is the one thing to read, and a list to choose another. */
+.pp-big .pp-pick select { min-height: 0; height: 1.25em; padding: 0 0.95em 0 0.2em; font: inherit; line-height: 1.2; }
+/* The list lies unseen over the name that it belongs to. */
+.pp-over { align-items: center; padding: 0 1.5rem 0 0.5rem; border-radius: 0.45rem; }
+.pp-big .pp-over { padding: 0 0.95em 0 0.2em; line-height: 1.2; }
+.pp-pick.pp-over select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; min-height: 0 !important; padding: 0; font-size: 1.05rem; font-weight: 400; opacity: 0; field-sizing: fixed; }
+.pp-over:hover { background: rgb(var(--button) / 0.3); }
+.pp-over:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pp-trip { text-align: center; color: var(--quiet); font-size: clamp(0.95rem, 7cqh, 1.3rem); line-height: 1.15; white-space: nowrap; }
+.pp-big .pp-pick::after { right: 0.28em; width: 0.26em; height: 0.26em; border-width: 0 0.08em 0.08em 0; }
+.pp-body button.pp-pin { flex: none; align-self: center; display: grid; place-items: center; min-height: 2rem; width: 2.4rem; padding: 0; border-color: transparent; background: none; color: var(--quiet); }
+.pp-body button.pp-pin:hover { background: rgb(var(--button) / 0.3); }
+.pp-body button.pp-pin[data-old="true"] { display: flex; align-items: center; gap: 0.25rem; width: auto; padding-inline: 0.3rem; }
+.pp-was { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--quiet); }
+.pp-age { font-size: 0.95rem; white-space: nowrap; }
+.pp-top > button.pp-pin { margin-left: -0.4rem; }
+[data-kind="ask"] .pp-label { color: var(--ink); font-size: clamp(1.1rem, 15cqh, 2rem); font-weight: 600; }
+[data-kind="ask"] > .pp-pick:last-child select { min-height: 2.4rem; border-color: var(--line); background: rgb(var(--deeper) / 0.6); }
+[data-kind="ask"] input { flex: 1; min-width: 0; }
+[data-kind="words"] .pp-big { --tall: 24; white-space: normal; text-align: center; }
+[data-kind="nolists"] { gap: 0.5rem; }
+[data-kind="nolists"] .pp-big { --tall: 18; white-space: normal; text-align: center; }
+[data-kind="nolists"] .pp-sub { font-size: 0.95rem; color: var(--quiet); }
+[data-kind="good"] .pp-big { color: var(--good); }
+[data-kind="miss"] .pp-big { color: var(--warning); }
+
+/* ---- In the jump. Near the end the panel changes its shape, not only its colour: a frame and ten blocks that go out
+   one by one, then the whole panel is filled. */
+[data-phase="jump"] .pp-big { --tall: 50; }
+.pp-blocks { flex: none; display: grid; grid-template-columns: repeat(10, 1fr); gap: 0.3rem; height: clamp(0.5rem, 9cqh, 1.6rem); }
+.pp-blocks i { border: 1px solid rgb(var(--tint) / 0.35); border-radius: 0.2rem; }
+.pp-blocks i.on { border-color: transparent; background: var(--fill); }
+[data-kind="soon"] .pp-blocks i.on { background: var(--warning); }
+[data-kind="soon"] .pp-big { --tall: 52; color: var(--warning); }
+[data-kind="soon"] .pp-label { color: var(--ink); }
+.prospect:is([data-say-level="serious"], [data-say-level="danger"]) { box-shadow: inset 0 0 0 0.2rem var(--warning); }
+/* The whole panel, over its header too: these few seconds nothing else matters. */
+.pp-room:has(> [data-kind="now"], > [data-kind="past"]) { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+[data-kind="now"], [data-kind="past"] { padding: 0.5rem 1rem; }
+[data-kind="now"] { background: var(--warning); color: var(--on-accent); }
+[data-kind="past"] { background: var(--danger); color: var(--on-accent); }
+:is([data-kind="now"], [data-kind="past"]) :is(.pp-label, .pp-sub, small) { color: inherit; }
+:is([data-kind="now"], [data-kind="past"]) .pp-label { font-weight: 600; font-size: clamp(1rem, 14cqh, 2.4rem); }
+[data-kind="now"] .pp-big { --tall: 56; font-weight: 800; }
+[data-kind="past"] .pp-big { --tall: 44; font-weight: 800; }
+[data-kind="now"] .pp-mid { animation: pp-beat 0.8s ease-in-out infinite alternate; }
+@keyframes pp-beat { from { transform: scale(0.94); } to { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { [data-kind="now"] .pp-mid { animation: none; } }
+[data-look="B"][data-kind="early"] .pp-big { font-size: clamp(1.3rem, min(34cqh, 100cqw / var(--n)), 6rem) !important; }
+[data-kind="other"] .pp-big, [data-kind="whole"] .pp-big { --tall: 40; font-weight: 400; }
+
+/* Starting a jump and leaving it. Leaving is at the same spot in every state, or a press at zero would miss it. */
+.pp-body .pp-drive { flex: none; align-self: stretch; min-height: clamp(2rem, 24cqh, 3.6rem); margin-top: 0.2rem; font-size: clamp(1rem, 9cqh, 1.5rem); font-weight: 700; touch-action: manipulation; }
+.pp-body:is([data-kind="soon"], [data-kind="now"], [data-kind="past"]) .pp-drive:not(:disabled), .pp-body .pp-start:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+[data-look="B"][data-phase="jump"] .pp-drive { grid-column: 1 / -1; }
+
+/* ---- Scanning: one list. What is there now is filled, what was there before has a clock and its age. */
+.pp-state { flex: none; color: var(--quiet); text-align: center; font-size: 0.95rem; line-height: 1.2; }
+[data-kind="none"] .pp-state { margin-block: auto; font-size: clamp(1.2rem, 20cqh, 2.4rem); }
+[data-kind="none"] .pp-rows { display: none; }
+.pp-typed { flex: none; align-self: center; width: min(100%, 11rem); min-height: 0; height: clamp(2rem, 22cqh, 3.4rem); padding: 0 0.6rem; font-size: clamp(1.2rem, 14cqh, 2rem); font-weight: 600; text-align: center; }
+.pp-typed::placeholder { color: var(--quiet); font-size: 1.1rem; font-weight: 400; }
+[data-phase="scan"] { gap: 0.35rem; }
+[data-phase="scan"][data-kind="rows"] { justify-content: center; }
+.pp-rows { flex: none; display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 0.25rem 0; margin: 0; padding: 0; list-style: none; font-size: clamp(1rem, 5cqw, 1.5rem); }
+.pp-rows li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; padding: 0.15em 0.6em; border: 1px solid transparent; border-radius: 0.6rem; line-height: 1.2; }
+.pp-rows li > * { margin-right: 0.5em; }
+.pp-rows li > :last-child { margin-right: 0; }
+.pp-rows b { font-weight: 700; text-align: right; }
+.pp-rows .icon { width: 1.1em; height: 1.1em; }
+.pp-what { grid-column: 3; min-width: 0; }
+[data-row~="now"] .pp-what { grid-column: 3 / 5; }
+.pp-since { color: var(--quiet); font-size: max(0.8em, 0.95rem); white-space: nowrap; }
+[data-row~="old"] .icon { color: var(--quiet); }
+[data-row="old"], [data-row="now"] .pp-what { color: var(--quiet); }
+[data-row="now"] { border: 1px dashed rgb(var(--tint) / 0.45); }
+[data-row="now hit"] { background: var(--accent); color: var(--on-accent); font-size: 1.15em; }
+/* As many rows as have room. */
+@container (max-height: 15rem) { .pp-rows li:nth-child(n + 5) { display: none; } }
+@container (max-height: 12rem) { .pp-rows li:nth-child(n + 4) { display: none; } }
+@container (max-height: 9.5rem) { .pp-rows li:nth-child(n + 3) { display: none; } }
+@container (max-width: 19.9rem) {
+  .pp-rows .icon, .pp-rows li > span:empty { display: none; }
+  .pp-rows b { grid-column: 1 / 3; }
+}
+
+/* ---- Look B: the way as a line, from left to right, and what belongs to a point of it stands there. */
+.pp-line { flex: none; position: relative; height: clamp(1.6rem, 24cqh, 5rem); margin-inline: 0.8rem; }
+.pp-line::before { content: ""; position: absolute; inset: calc(50% - 0.1rem) 0 auto; height: 0.2rem; border-radius: 0.1rem; background: rgb(var(--tint) / 0.45); }
+.pp-line i { position: absolute; top: 50%; }
+.pp-line .band { top: 0; height: 100%; border: 1px solid var(--accent); border-radius: 0.25rem; background: repeating-linear-gradient(135deg, rgb(var(--fill-rgb) / 0.42) 0 0.3rem, rgb(var(--fill-rgb) / 0.16) 0.3rem 0.6rem); }
+.pp-line .end { width: 0.7rem; height: 0.7rem; border: 0.15rem solid var(--quiet); border-radius: 50%; background: var(--page); transform: translate(-50%, -50%); }
+.pp-line .goal { border-radius: 0; transform: translate(-50%, -50%) rotate(45deg); }
+.pp-line .stop { top: -0.3rem; bottom: -0.3rem; width: 0.25rem; border-radius: 0.1rem; background: var(--warning); transform: translateX(-50%); }
+.pp-line .ship { width: 1.5rem; height: 1.3rem; background: var(--ink); clip-path: polygon(0 0, 100% 50%, 0 100%, 25% 50%); transform: translate(-50%, -50%); }
+.pp-line .ship[data-high="1"] { top: -0.35rem; }
+.pp-line .ship[data-high="-1"] { top: calc(100% + 0.35rem); }
+.pp-ends { flex: none; display: flex; justify-content: space-between; gap: 0.3rem; }
+.pp-ends > .pp-pick:last-child { justify-content: flex-end; }
+.pp-under { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; justify-content: space-between; }
+/* Stands under its point, and never leaves the panel: at 0 it is flush left, at 1 flush right. */
+.pp-hang { align-self: flex-start; position: relative; left: calc(100% * var(--x)); transform: translateX(calc(-100% * var(--x))); }
+[data-look="B"] .pp-stack { display: flex; flex-direction: column; gap: 0.1rem; padding-top: 0.2rem; }
+[data-look="B"][data-phase="plan"] .pp-big { --tall: 22; }
+[data-look="B"][data-phase="plan"] .pp-line { height: clamp(1.2rem, 17cqh, 4rem); }
+[data-look="B"][data-phase="plan"] .pp-pick select { min-height: 1.75rem; }
+[data-look="B"][data-phase="plan"] { gap: 0.25rem; }
+[data-look="B"][data-phase="plan"] .pp-label { font-size: 0.95rem; }
+[data-look="B"][data-kind="aim"] .pp-foot { justify-content: space-between; }
+[data-look="B"][data-phase="jump"]:is([data-kind="wait"], [data-kind="early"], [data-kind="soon"]) { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto; align-items: center; }
+[data-look="B"][data-phase="jump"]:is([data-kind="wait"], [data-kind="early"], [data-kind="soon"]) > .pp-line { grid-column: 1 / 3; margin-bottom: 0.35rem; }
+[data-look="B"][data-phase="jump"]:is([data-kind="wait"], [data-kind="early"], [data-kind="soon"]) :is(.pp-label, .pp-big) { justify-content: flex-start; text-align: left; }
+[data-look="B"][data-phase="jump"]:is([data-kind="wait"], [data-kind="early"], [data-kind="soon"]) .pp-big { font-size: clamp(1.8rem, min(48cqh, 80cqw / var(--n)), 11rem); }
+[data-look="B"][data-kind="now"] .pp-line, [data-look="B"][data-kind="past"] .pp-line { display: none; }
+[data-look="B"][data-phase="after"] .pp-big, [data-look="B"][data-kind="good"] .pp-big { --tall: 25; }
+[data-look="B"][data-phase="after"] .pp-line { height: clamp(1.1rem, 13cqh, 4rem); margin-block: 0.3rem 0.2rem; }
+[data-look="B"][data-phase="after"] .pp-line:has([data-high="1"]) { margin-top: 1rem; }
+[data-look="B"][data-phase="after"] button.pp-quiet { min-height: 1.75rem; }
+@container (max-width: 24rem) {
+  [data-look="B"] .pp-foot { column-gap: 0.3rem; }
+  [data-look="B"] .pp-foot select { padding: 0 1.15rem 0 0.1rem; }
+  [data-look="B"] .pp-foot .pp-pick { flex: none; }
+  [data-look="B"] .pp-foot .pp-pick::after { right: 0.3rem; }
+  .pp-body button.pp-pin { width: 1.7rem; }
+  [data-look="A"][data-kind="aim"]:has(.pp-note) .pp-big { --tall: 32; }
+}
+
+/* ---- Narrow, as beside another panel in a side column: what stood side by side stands below each other. */
+@container (max-width: 19.9rem) {
+  .pp-body .pp-way { flex-wrap: wrap; gap: 0 0.3rem; }
+  .pp-body .pp-way > .icon { display: none; }
+  .pp-body .pp-way > .pp-pick:nth-child(3)::before { content: "→"; align-self: center; margin-right: 0.2rem; color: var(--quiet); }
+  .pp-body .pp-pick select { min-height: 1.65rem; }
+  .pp-body :is(.pp-ends, .pp-foot, .pp-way) select { padding: 0 1.15rem 0 0.1rem; }
+  .pp-body :is(.pp-ends, .pp-foot, .pp-way) .pp-pick::after { right: 0.3rem; }
+  .pp-body .pp-foot { flex-wrap: wrap; row-gap: 0; }
+  .pp-body[data-look="B"][data-phase="plan"] .pp-pick select { min-height: 1.45rem; }
+  .pp-body[data-look="B"][data-phase="jump"][data-kind="early"] { grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr); }
+  .pp-body[data-look="B"][data-phase="jump"][data-kind="early"] > .pp-line { grid-column: 1; }
+  .pp-body[data-look="B"][data-phase="jump"][data-kind="early"] > .pp-sub { text-align: left; }
+  .pp-body .pp-note { font-size: 0.95rem; line-height: 1.1; }
+  .pp-body[data-look="B"][data-phase="plan"] { gap: 0.1rem; }
+  .pp-body[data-look="B"][data-phase="plan"] .pp-line { height: 0.9rem; }
+  .pp-body[data-look="B"][data-phase="plan"] .pp-label { line-height: 1; }
+  .pp-body[data-look="B"][data-phase="plan"] .pp-big { --tall: 16; }
+}
+
+/* ---- The short form: what stands under the number goes beside it, or away. Both looks are nearly the same there. */
+@container (max-height: 6.8rem) {
+  .pp-body[data-kind="rows"] .pp-state, .pp-body[data-kind="typing"] .pp-rows li:nth-child(n + 2) { display: none; }
+  .pp-rows:has(li:nth-child(2)) { gap: 0.1rem 0; font-size: 1rem; }
+  .pp-rows:has(li:nth-child(2)) li { padding-block: 0; font-size: 1em; }
+  .pp-body[data-kind="soon"] .pp-sub, .pp-body[data-phase] :is(.pp-line, .pp-foot > :not(.pp-note, .pp-was, [data-old="true"]), .pp-top > :not(.pp-note, [data-old="true"])), [data-kind="ask"] > .pp-pick:first-child { display: none; }
+  .pp-body[data-kind="words"] .pp-big { font-size: 1.15rem; }
+  .pp-body[data-kind="nolists"] > :is(.pp-pick, .pp-sub) { display: none; }
+  .pp-body[data-kind="nolists"] .pp-big { font-size: 1.15rem; }
+  .pp-body[data-phase="after"] .pp-foot { display: none; }
+  .pp-body:is([data-kind="wait"], [data-kind="early"], [data-kind="soon"]) { display: flex !important; }
+  .pp-body[data-phase="plan"] .pp-big, .pp-body[data-phase="after"] .pp-big { --tall: 46; }
+  .pp-body[data-phase="plan"] .pp-under { justify-content: center; }
+  .pp-body[data-phase="plan"]:not([data-kind="ask"]) { gap: 0.1rem; }
+  .pp-body .pp-stack { padding: 0; }
+  .pp-body .pp-hang { align-self: center; left: 0; transform: none; }
+  .pp-body[data-phase="plan"] .pp-foot { justify-content: center; }
+  .pp-body[data-phase] :is(.pp-mid, .pp-stack) { flex-direction: row; align-items: center; justify-content: center; gap: 0.8rem; }
+  .pp-body[data-phase="plan"] :is(.pp-mid, .pp-stack) .pp-big { font-size: clamp(1.3rem, min(34cqh, 110cqw / var(--n)), 6rem); }
+  .pp-body[data-phase="plan"] :is(.pp-mid, .pp-stack) .pp-label { font-size: 0.95rem; line-height: 1.05; text-align: right; max-width: 5.2rem; }
+  .pp-body[data-phase="plan"] .pp-note { line-height: 1.1; }
+  .pp-body[data-phase="plan"] .pp-pick select { min-height: 1.7rem; }
+  .pp-body[data-phase="jump"] .pp-label { font-size: 1.05rem; text-align: right; max-width: 6.5rem; }
+  .pp-body[data-phase="jump"] .pp-big { font-size: clamp(1.3rem, min(50cqh, 90cqw / var(--n)), 11rem); }
+  .pp-body[data-phase="jump"]:is([data-kind="now"], [data-kind="past"]) .pp-label { font-size: 1.3rem; }
+}
+
+/* ---- The windows */
+.pp-window { width: min(52rem, 94vw); height: fit-content; max-height: 90vh; }
+#pp-targets[open] { height: min(44rem, 92vh); }
+.pp-bar { flex: none; display: flex; align-items: center; gap: 0.75rem; }
+.pp-bar h2 { flex: none; }
+.pp-bar > input { flex: 1; min-height: 2.4rem; }
+.pp-bar > :first-child:not(h2) { margin-right: auto; }
+.pp-chosen { flex: none; display: flex; flex-wrap: wrap; gap: 0.35rem; max-height: 7.4rem; overflow-y: auto; }
+.pp-chosen .pp-chip { display: inline-flex; align-items: center; gap: 0.3rem; min-height: 2.1rem; padding: 0.1rem 0.5rem 0.1rem 0.8rem; border-radius: 1.1rem; border-color: var(--accent); }
+.pp-none, .pp-key { margin: 0; color: var(--quiet); font-size: 0.95rem; }
+.pp-types { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 2px 0.4rem 2px 2px; }
+.pp-types h3 { margin: 0.7rem 0 0.35rem; font-size: 1rem; font-weight: 600; color: var(--quiet); }
+.pp-types section:first-child h3 { margin-top: 0; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr)); gap: 0.35rem; }
+.pp-grid button { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2.3rem; padding: 0.1rem 0.7rem; text-align: left; }
+.pp-grid [aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.pp-type { min-width: 0; }
+.pp-here { display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.45rem; border-radius: 50%; background: currentColor; }
+.pp-window dl { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: start; align-items: baseline; gap: 0.55rem 1.2rem; margin: 0; }
+.pp-window dl > * { margin: 0; padding: 0; text-align: left; font-size: 1rem; font-weight: 400; }
+.pp-window dt { color: var(--quiet); }
+#pp-details { width: min(38rem, 94vw); }
+:is(.pp-body, .pp-window) input::placeholder { color: var(--quiet); opacity: 1; }
+
+/* In a small window the buttons are low: a finger or a pen may also press a little beside them. */
+@media (max-width: 1100px) {
+  :is(.pp-head button, .pp-body button) { position: relative; }
+  :is(.pp-head button, .pp-body button)::before { content: ""; position: absolute; inset: -3px 0; }
+  .pp-body button.pp-pin::before { inset: -3px -5px -5px; }
+}
+
+/* ---- The last ten seconds: the number in the middle, as large as it fits, and nothing beside it. */
+.pp-body[data-phase="jump"][data-kind="soon"] .pp-sub { display: none; }
+.pp-body[data-look="B"][data-phase="jump"][data-kind="soon"] { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+.pp-body[data-look="B"][data-phase="jump"][data-kind="soon"] > .pp-line { grid-column: 1; }
+.pp-body[data-look="B"][data-phase="jump"][data-kind="soon"] :is(.pp-label, .pp-big) { justify-content: center; text-align: center; }
+
+/* ---- With the button, NOW fills the panel too, but what stands in it keeps its place: the button must not move under
+   the finger. */
+.prospect:has(.pp-room > [data-kind="now"] > .pp-drive) { background: var(--warning); }
+.prospect:has(.pp-room > [data-kind="past"] > .pp-drive) { background: var(--danger); }
+.prospect:has(.pp-room > :is([data-kind="now"], [data-kind="past"]) > .pp-drive) .pp-head { visibility: hidden; }
+.pp-room:has(> :is([data-kind="now"], [data-kind="past"]) > .pp-drive) { position: relative; inset: auto; border-radius: 0; }
+.pp-body:is([data-kind="now"], [data-kind="past"]):has(> .pp-drive) { padding: 0; background: none; }
+.pp-body:is([data-kind="now"], [data-kind="past"]):has(> .pp-drive) .pp-sub { display: none; }
+.pp-body[data-kind="now"] .pp-drive:not(:disabled) { border-color: transparent; background: var(--on-accent); color: var(--warning); }
+.pp-body[data-kind="past"] .pp-drive:not(:disabled) { border-color: transparent; background: var(--on-accent); color: var(--danger); }
+
+@container (max-height: 6.8rem) { .pp-body .pp-trip { display: none; } }
+@container (max-height: 13rem) { .pp-body[data-phase="plan"]:not([data-kind="aim"]) .pp-trip { display: none; } }
+
+/* ---- With a button for the drive, there is less room for the rest. The button says "Leave quantum" already. */
+.pp-body[data-phase="jump"]:not([data-kind="early"], [data-kind="past"]):has(.pp-drive) .pp-label { display: none; }
+.pp-body[data-phase]:has(.pp-drive) .pp-big { --tall: 34; }
+.pp-body[data-phase="jump"]:is([data-kind="soon"], [data-kind="now"], [data-kind="past"]):has(.pp-drive) .pp-big { --tall: 50; }
+.pp-body[data-look="B"][data-phase]:has(.pp-drive) .pp-big { --tall: 24; font-size: clamp(1.3rem, min(var(--tall) * 1cqh, 80cqw / var(--n)), 11rem) !important; }
+.pp-body[data-look="B"][data-phase="jump"][data-kind="soon"]:has(.pp-drive) .pp-big { --tall: 38; }
+.pp-body[data-look="B"][data-phase="jump"]:is([data-kind="now"], [data-kind="past"]):has(.pp-drive) .pp-big { --tall: 50; }
+.pp-body[data-phase="plan"] .pp-drive { min-height: 1.9rem; margin-top: 0; padding-block: 0; font-size: 1rem; }
+.pp-body[data-phase="plan"]:has(.pp-drive) .pp-big { --tall: 22; }
+.pp-body[data-look="B"][data-phase="plan"]:has(.pp-drive) .pp-big { --tall: 18; }
+@container (max-height: 12rem) {
+  .pp-body[data-phase="plan"]:has(.pp-drive) { gap: 0.1rem; }
+  .pp-body[data-phase="plan"]:has(.pp-drive) > .pp-line { display: none; }
+  .pp-body[data-phase="plan"]:has(.pp-drive) .pp-hang { align-self: center; left: 0; transform: none; }
+  .pp-body[data-phase="plan"]:has(.pp-drive) .pp-label { font-size: 0.95rem; line-height: 1; }
+  .pp-body[data-look="B"][data-kind="early"]:has(.pp-drive) .pp-label { font-size: 0.95rem; line-height: 1; }
+  .pp-body[data-look="B"][data-kind="early"]:has(.pp-drive) > .pp-line { display: none; }
+}
+@container (max-height: 10rem) {
+  .pp-body[data-kind="aim"]:has(.pp-drive) .pp-label, .pp-body[data-phase="plan"]:not([data-kind="aim"]:has(.pp-drive)) .pp-trip { display: none; } /* The list tells it too. */
+  .pp-body:has(.pp-drive) { gap: 0.15rem; }
+  .pp-body[data-phase="jump"]:has(.pp-drive) :is(.pp-sub, .pp-blocks) { display: none; }
+  .pp-body .pp-drive { min-height: max(1.9rem, 26px); margin-top: 0; padding-block: 0; }
+}
+@container (max-height: 6.8rem) {
+  .pp-body[data-phase]:has(.pp-drive) { display: flex !important; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 0.5rem; }
+  .pp-body[data-phase]:has(.pp-drive) > :not(.pp-mid, .pp-stack, .pp-under, .pp-drive) { display: none; }
+  .pp-body[data-phase]:has(.pp-drive) :is(.pp-mid, .pp-stack, .pp-under) { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 0; }
+  .pp-body[data-phase]:has(.pp-drive) .pp-under .pp-foot { display: none; }
+  .pp-body[data-phase]:has(.pp-drive) .pp-label { max-width: none; text-align: center; font-size: 0.95rem; }
+  .pp-body[data-phase]:has(.pp-drive) .pp-big { font-size: clamp(1.2rem, min(34cqh, 48cqw / var(--n)), 5rem) !important; }
+  .pp-body[data-phase]:is([data-kind="soon"], [data-kind="now"], [data-kind="past"]):has(.pp-drive) .pp-big { font-size: clamp(1.6rem, min(78cqh, 80cqw / var(--n)), 8rem) !important; }
+  .pp-body[data-phase] .pp-drive { flex: 0 0 42%; align-self: center; min-height: min(3.2rem, 80cqh); padding-inline: 0.3rem; font-size: 1rem; line-height: 1.1; white-space: normal; }
+}

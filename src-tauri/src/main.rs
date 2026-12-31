@@ -5,13 +5,27 @@ mod dashboard;
 mod fleetyards;
 mod game_log;
 mod game_profile;
+mod game_window;
 #[cfg(debug_assertions)]
 mod mock;
 mod migrate;
+#[cfg(all(windows, feature = "screen-position"))]
+mod capture;
+#[cfg(all(windows, feature = "screen-position"))]
+mod position_text;
 mod recording;
 mod releases;
 mod report;
+#[cfg(all(windows, feature = "screen-position"))]
+mod screen_lines;
+#[cfg(all(windows, feature = "screen-position"))]
+mod screen_position;
+#[cfg(all(windows, feature = "screen-position"))]
+mod screen_signature;
 mod session;
+mod showlocation;
+#[cfg(all(windows, feature = "screen-position"))]
+mod signature;
 mod summary;
 mod user_art;
 mod web;
@@ -42,6 +56,21 @@ type NoticeFile = Arc<std::sync::Mutex<Option<std::fs::File>>>;
 struct Notices {
     watch: std::sync::Mutex<Option<game_log::Watch>>,
     recording: NoticeFile,
+}
+
+/// The two readers of the player's coordinates, each only while the window asks for it. Dropping one stops it.
+#[derive(Default)]
+struct Coordinates {
+    clipboard: std::sync::Mutex<Option<showlocation::Watch>>,
+    #[cfg(all(windows, feature = "screen-position"))]
+    screen: std::sync::Mutex<Option<screen_position::Reader>>,
+}
+
+/// The reader of the radar signature tag, only while the window asks for it. Dropping it stops it.
+#[derive(Default)]
+struct Signatures {
+    #[cfg(all(windows, feature = "screen-position"))]
+    reader: std::sync::Mutex<Option<screen_signature::Reader>>,
 }
 
 fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -343,10 +372,10 @@ async fn wiki_version() -> Result<String, String> {
     wiki_lookup(wiki::version).await
 }
 
-/// Every station, city and outpost, from the Star Citizen Wiki.
+/// Every station, city and outpost, the markers in space, and the stars, planets and moons, from the Star Citizen Wiki.
 #[tauri::command]
-async fn wiki_places() -> Result<Vec<wiki::Place>, String> {
-    wiki_lookup(wiki::places).await
+async fn wiki_places() -> Result<wiki::Lists, String> {
+    wiki_lookup(wiki::lists).await
 }
 
 /// What the Star Citizen Wiki says of a kind of contract; null if it does not have it.
@@ -452,6 +481,80 @@ async fn trigger_action(
     result
 }
 
+/// Starts or stops watching for the coordinates that the game copies for `/showlocation`, which arrive as
+/// `showlocation` events. The window asks for it only when the player turned it on.
+#[tauri::command]
+async fn watch_showlocation(app: AppHandle, coordinates: State<'_, Coordinates>, on: bool) -> Result<(), String> {
+    let mut watch = locked(&coordinates.clipboard);
+    if !on {
+        *watch = None;
+    } else if watch.is_none() {
+        *watch = Some(showlocation::watch(game_window::in_front, move |seen| {
+            if let Err(error) = app.emit("showlocation", seen) {
+                eprintln!("could not send coordinates to the window: {error}");
+            }
+        })?);
+    }
+    Ok(())
+}
+
+/// Whether this build can read the position off the screen.
+#[tauri::command]
+fn can_read_screen_position() -> bool {
+    cfg!(all(windows, feature = "screen-position"))
+}
+
+/// Starts or stops reading the position off the screen; each reading is a `screen-position` event. The window asks
+/// for it only when the player turned it on, and only while its Places window or its Jump and scan panel needs it.
+#[cfg(all(windows, feature = "screen-position"))]
+#[tauri::command]
+async fn read_screen_position(app: AppHandle, coordinates: State<'_, Coordinates>, on: bool) -> Result<(), String> {
+    let mut reader = locked(&coordinates.screen);
+    if !on {
+        *reader = None;
+    } else if reader.is_none() {
+        *reader = Some(screen_position::start(game_window::in_front_or_beside_the_deck, move |reading| {
+            if let Err(error) = app.emit("screen-position", reading) {
+                eprintln!("could not send a position to the window: {error}");
+            }
+        })?);
+    }
+    Ok(())
+}
+
+#[cfg(not(all(windows, feature = "screen-position")))]
+#[tauri::command]
+async fn read_screen_position(on: bool) -> Result<(), String> {
+    if on { Err("This build can't read the screen".into()) } else { Ok(()) }
+}
+
+/// Starts or stops reading the number on the radar signature tag off the screen; each picture gives `screen-signature`
+/// events. `possible`: the numbers a tag can show, the rest is refused; without it any number counts. Called again
+/// while it runs, it only takes the new list. The window asks for it only when the player turned it on.
+#[cfg(all(windows, feature = "screen-position"))]
+#[tauri::command]
+async fn read_screen_signature(app: AppHandle, signatures: State<'_, Signatures>, on: bool, possible: Option<Vec<u32>>) -> Result<(), String> {
+    let mut reader = locked(&signatures.reader);
+    if !on {
+        *reader = None;
+    } else if let Some(reader) = reader.as_ref() {
+        reader.look_for(possible);
+    } else {
+        *reader = Some(screen_signature::start(possible, game_window::in_front_or_beside_the_deck, move |reading| {
+            if let Err(error) = app.emit("screen-signature", reading) {
+                eprintln!("could not send a signature to the window: {error}");
+            }
+        })?);
+    }
+    Ok(())
+}
+
+#[cfg(not(all(windows, feature = "screen-position")))]
+#[tauri::command]
+async fn read_screen_signature(on: bool) -> Result<(), String> {
+    if on { Err("This build can't read the screen".into()) } else { Ok(()) }
+}
+
 /// How the deck's last run ended, if not normally: told once, for a notice.
 #[tauri::command]
 fn last_run() -> Option<crash::LastRun> {
@@ -504,6 +607,8 @@ fn main() {
     tauri::Builder::default()
         .manage(Telemetry::default())
         .manage(Notices::default())
+        .manage(Coordinates::default())
+        .manage(Signatures::default())
         .invoke_handler(tauri::generate_handler![
             connect_telemetry,
             find_game_passphrase,
@@ -526,6 +631,10 @@ fn main() {
             read_user_art,
             read_art_file,
             open_art_folder,
+            watch_showlocation,
+            can_read_screen_position,
+            read_screen_position,
+            read_screen_signature,
             last_run,
             log_window_error,
             open_log_folder,

@@ -18,7 +18,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 
 ### Limitations
 
-- The deck can only show what the game's telemetry sends. For example, the game sends no missile count or lock, no scan results, and no mining or salvage laser readings, and the deck says so where those would be.
+- The deck can only show what the game's telemetry sends. For example, the game sends no missile count or lock, no scan results (the deck can read one number of them off the screen, if you turn that on), and no mining or salvage laser readings, and the deck says so where those would be.
 - Contracts, hangar and refinery notices and the incident log come from the game's log file, `Game.log`. That is not a documented feed: a game patch can change it, and those notices may then stop until the deck is updated.
 - Each release is built for one game version. A later game patch can change the telemetry.
 - The call-outs, cargo plan and FleetYards grids are aids, not the game's own figures. The cargo plan is an estimate.
@@ -32,6 +32,16 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Quantum travel: destination, arrival time, distance left, spool and calibration.
 - Weapons (shown by size and kind, such as "S3 Laser Repeater"), weapon groups, aiming, decoys and noise, and the flight assists as on/off lights, in every ship mode.
 - Views for flight, mining, salvage and gunner seats. The game mode buttons (QT, GUN, FLT, SCAN and others) switch the mode in the game.
+
+**Jump and scan** (a panel for mining and salvage)
+- No screen has it at first: open Arrange and press "+ Jump and scan", or choose "Mining and salvage" under Ready-made.
+- Counts down to the moment to leave quantum for an asteroid band that has no marker of its own, with ticks at 3, 2 and 1 and a sound at zero. You start the jump and leave quantum yourself, with the game's keys or the panel's buttons: the deck never presses anything on its own. Shows a number or a picture of the way, as you like.
+- Says after the stop whether you are in the band, or how far off. The first jump with a ship teaches the deck its drive, and your stops teach it how long the game takes to let you out.
+- Says what a radar signature can be, and whether that is on your list. Type the number, or let the deck read it off the screen. Then it can also say a target from your list aloud, so you can keep your eyes on the game.
+- It plans with the markers from the Star Citizen Wiki lookup. Without them it still counts down, once it has read two positions in the jump. The bands are from a player's survey of game 3.16.1, and may have moved since.
+
+**Places**
+- Save where you are under a name, and see later how far away it is. The Places button appears once you turn on "Get my location from /showlocation" or "Read my position off the screen" in Settings > General. Both are off at first.
 
 **On foot and in EVA**
 - Health, blood oxygen, hunger, thirst, heart rate, body temperature and intoxication.
@@ -57,6 +67,7 @@ Everything stays on your own PC. The deck connects only to the game running on t
 - Actions that are hard to undo (eject, self destruct, jettison, and the power buttons) need a 1.5-second hold, or two clicks within 3 seconds, so a stray tap does nothing.
 
 **Look**
+- Arrange the deck: choose which panels each screen shows, where and how large, as tabs or beside each other. Every screen of the game has a layout of its own, and you can copy, share or reset them. In a red alert the deck can change to a fight screen.
 - Colour themes: Blue, Yellow, Green, Amber, Teal, High contrast, Dark and Colourful.
 - Optional colours that follow your ship's maker, and alert colours for red-green and blue-yellow colour blindness.
 - Your own pictures, 3D models and backgrounds (see [Your own art](#your-own-art)).
@@ -105,14 +116,17 @@ You can replace the deck's pictures of you and your ship, give each ship a pictu
 - The game's log file, `Game.log`, while connected. The deck only reads it, never writes to it. It picks out contract, freight elevator, hangar, refinery and incident notices, and the game version. Nothing else in the log, such as your handle, account id or server addresses, is kept or shown.
 - If you tick "Use the passphrase saved by the game", the passphrase the game saved on your PC. A passphrase you paste or one read from the game is kept only in the app's memory while it runs. It is never saved by the deck or written to recordings.
 - Your own art files, when you add them.
+- Only if you turn on "Get my location from /showlocation": the coordinates that the game copies to the clipboard when you type that command in its chat. Windows tells the deck when the clipboard changes; the deck opens it only while the game's window is in front, and never what another program's window put there or what a password manager marked as private. Any other text you copy in the game is dropped at once, without being kept, shown or logged. The deck never changes the clipboard here.
+- Only if you turn on "Read my position off the screen": the upper right corner of the game's window, about once a second, only while the Places window is open or the Jump and scan panel needs to know where you are, and only while the game or the deck is the window in front. The deck finds the two position lines of the game's `r_DisplayInfo 1` there by their shape, and Windows' own text recognition reads, on your PC, only the lines that look like them and the one where your star system is expected. The first line, where the game shows your name, is skipped. No picture or text is saved.
+- Only if you turn on "Read signatures off the screen": a small part in the middle of the game's window, where the radar signature tag stands, two to four times a second. Only in scan mode, only while the Jump and scan panel is on the screen of the deck, and only while the game or the deck is the window in front. The deck's own number reader, which knows nothing but digits, reads the number there on your PC. No picture is saved.
 
 The deck does not read the game's memory or network traffic, does not change any game files, and does not extract anything from the game files.
 
 **What the deck stores, and where**
-- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), names the deck learned for cargo places, finished pictures of your 3D models, FleetYards grids and Star Citizen Wiki answers if you use those lookups, your art (`art`), your recordings (`recordings`) and the crash log (`logs`).
+- `%LOCALAPPDATA%\io.github.dpedestrian.pedestrian-flight-deck`: your settings, chosen actions, contracts, refinery notices, incidents, the ships you have boarded (for the cargo plan), the places you save (coordinates, time, star system, place, ship and the game's build), names the deck learned for cargo places, your layouts, what the Jump and scan panel learned (your ships' quantum drives, your last 15 stops, your band and list), finished pictures of your 3D models, FleetYards grids and Star Citizen Wiki answers if you use those lookups, your art (`art`), your recordings (`recordings`) and the crash log (`logs`).
 - `Documents\Pedestrian Flight Deck`: incident reports, only when you save one.
 
-Incidents are kept for 30 days, and you can delete any of them sooner in the Incidents window. A finished contract stays listed for an hour, and one with no news for three days is dropped. FleetYards grids are looked up again after a week, and Star Citizen Wiki answers when the wiki has a new game version. Recordings are kept until you delete them in the Recordings window. Your settings, chosen actions, the ships you have boarded, the lookups' answers and how your pictures are turned are kept until you change them or remove the app. "Reset settings" in Settings puts the settings back to their defaults.
+Incidents are kept for 30 days, and you can delete any of them sooner in the Incidents window. A finished contract stays listed for an hour, and one with no news for three days is dropped. FleetYards grids are looked up again after a week, and Star Citizen Wiki answers when the wiki has a new game version. Recordings are kept until you delete them in the Recordings window. Your settings, chosen actions, saved places, the ships you have boarded, the lookups' answers and how your pictures are turned are kept until you change them or remove the app. "Reset settings" in Settings puts the settings back to their defaults.
 
 If the deck crashes, has an error or does not close normally, it writes a short entry in `logs\crash-log.txt`: the time, the versions of the deck and Windows, how long the deck ran, whether it was connected, the error and where in the program it happened. It leaves out your passphrase, names and what the game sent. At about 100 KB the log becomes `crash-log.old.txt` and a new one starts, so at most two are kept. The deck never sends it: you can open the folder from Settings > About, read the log, and attach it to a bug report. While the deck runs, a small `running-….txt` file is there too.
 
@@ -129,7 +143,7 @@ A recording holds what the game's telemetry sent during the session: your ship, 
 - Nothing, unless you use one of the three lookups below. All are off by default.
 - **New version check:** when you click "Check for a new version" in Settings > About, or once a day if you turn on "Check once a day" there, the deck asks GitHub (`api.github.com`) for this project's version numbers. This shows GitHub your IP address and the app's name, and nothing else. The deck only tells you about a newer version: it never downloads or installs one, and shows no text or link from the answer.
 - **FleetYards.net:** with "Look up ship cargo grids on FleetYards.net" on in Settings > General, when you have ticked hauling contracts or open the Route or Load master view in the Contracts window, the deck asks FleetYards.net (`api.fleetyards.net`), a community site, for the cargo grids of the ship you are in or chose there. It sends the ship's class name (such as `DRAK_Cutlass_Black`) and, if that is not enough to find the ship, up to three words from the ship's name as a search. Like any web request, this also shows FleetYards your IP address and the app's name and version. Nothing about you, your game or your session is sent. FleetYards.net is run independently and has its own privacy terms.
-- **Star Citizen Wiki:** with "Look up contracts and stations on the Star Citizen Wiki" on in Settings > General, the deck asks the Star Citizen Wiki (`api.star-citizen.wiki`), a community site, about the contracts in the list, finished ones too. It sends the id of each kind of contract, which is the same for every player who takes it, or the contract's title if the wiki does not have that id, and downloads the wiki's whole list of stations. Routes are worked out on your PC: your location and your route are never sent. It keeps the answers and asks for a new game version at most once a day. Like any web request, this also shows the wiki your IP address and the app's name and version, so the wiki could tell which kinds of contract someone at that address takes. Nothing else about you, your game or your session is sent. The wiki is run independently, and its data comes from the game files.
+- **Star Citizen Wiki:** with "Look up contracts and stations on the Star Citizen Wiki" on in Settings > General, the deck asks the Star Citizen Wiki (`api.star-citizen.wiki`), a community site, about the contracts in the list, finished ones too. Opening Places or the Jump and scan panel asks it too, even without a contract, but only for the lists below. It sends the id of each kind of contract, which is the same for every player who takes it, or the contract's title if the wiki does not have that id, and downloads the wiki's whole lists of stations, quantum markers, stars, planets and moons with their positions. Routes are worked out on your PC: your location and your route are never sent. It keeps the answers and asks for a new game version at most once a day, or again after an hour if the wiki could not be reached. Like any web request, this also shows the wiki your IP address and the app's name and version, so the wiki could tell which kinds of contract someone at that address takes. Nothing else about you, your game or your session is sent. The wiki is run independently, and its data comes from the game files.
 
 Nothing is uploaded anywhere else. There are no analytics, no tracking, no advertising and no accounts. Incident reports and recordings stay on your PC unless you choose to share them yourself.
 
@@ -181,16 +195,22 @@ Forks are welcome under the licence. If you publish a modified version, please g
 
 The optional lookups use data from two community sites:
 
-- [Star Citizen Wiki API](https://api.star-citizen.wiki): contracts, reputation, stations and their facilities.
+- [Star Citizen Wiki API](https://api.star-citizen.wiki): contracts, reputation, stations and their facilities, positions of markers, planets and moons.
 - [FleetYards.net](https://fleetyards.net): ship cargo grids and docking sizes.
 
 With thanks to the people who run them. Both are independent: they don't run or endorse this project.
+
+The Jump and scan panel uses figures that players worked out:
+
+- Asteroid bands: the survey by CaptSheppard for [Cornerstone](https://cstone.space), game 3.16.1. Three of its bands are in the deck.
+- Radar signatures: [SC_Signature_Scanner](https://github.com/Diftic/SC_Signature_Scanner) by Mallachi, game 4.7, compared with other lists.
 
 ## Licence
 
 - Pedestrian Flight Deck: BSD 3-Clause. See [LICENSE](LICENSE).
 - Star Citizen SDK: the Star Citizen Developer Terms and Licence, with its notices, in [licenses/starcitizen-sdk](licenses/starcitizen-sdk). Those terms cover the SDK, not this app's own code.
 - Third-party Rust crates, and the two decoders in `ui/vendor` that unpack 3D models (Google's Draco and meshoptimizer): their licences are listed in [licenses/THIRD-PARTY.txt](licenses/THIRD-PARTY.txt).
+- Radar signature values, from SC_Signature_Scanner: MIT, in [licenses/signature-values.txt](licenses/signature-values.txt).
 
 ## Trademarks
 

@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pedestrian Flight Deck</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="prospect.css">
 </head>
 <body data-context="Menu">
   <!-- Shading for the ship and player pictures; style.css applies it by class. Each half is
@@ -38,17 +40,25 @@
       <li data-mode="Mining" data-icon="mining"><button type="button">Mining</button></li>
       <li data-mode="Salvage" data-icon="salvage"><button type="button">Salvage</button></li>
       <li data-mode="Gunner" data-icon="weapon"><button type="button">Gunner</button></li>
+      <li data-mode="Fight" data-icon="fight"><button type="button">Fight</button></li>
     </ul>
+    <!-- In place of the tabs while the fight screen is on: layout.js. -->
+    <div id="fight-bar" hidden><span id="fight-words"></span> <button type="button" id="fight-leave">Leave fight screen</button></div>
     <div class="link">
       <div class="state">
         <p><span id="balance"></span></p>
         <p><small id="earned"></small></p>
       </div>
+      <button type="button" id="contracts">Contracts <span id="contracts-count">0</span></button>
       <button type="button" id="incidents" aria-label="Incidents" title="Incidents"><span id="crimestat"><span id="crimestat-number"></span></span><span id="incidents-new" hidden></span></button>
+      <button type="button" id="arrange" title="Arrange the deck: what each screen shows, where and how large"><span>Arrange</span></button>
       <button type="button" id="settings" aria-label="Settings" title="Settings"><i id="release-new" hidden></i></button>
       <button type="button" id="change" disabled><i class="link-dot"></i><span id="mock-tag" hidden>Mock data</span><span id="status" role="status">Disconnected</span><span id="change-label"></span></button>
     </div>
   </header>
+  <!-- Once, for a player who has not arranged anything yet. -->
+  <div id="arrange-hint" hidden><p><b>Choose what you see.</b> Show, hide, move and resize the panels.</p>
+    <p><button type="button" id="hint-go" class="primary">Arrange now</button> <button type="button" id="hint-close">Not now</button></p></div>
 
   <p id="link-problem" role="status" hidden></p>
   <div id="crash-note" role="status" hidden><span><span id="crash-text"></span> Nothing was sent. You can attach the log to a bug report.</span> <button type="button" id="crash-open">Open log folder</button> <button type="button" id="crash-dismiss">Dismiss</button></div>
@@ -81,7 +91,6 @@
     <dl id="mission-values"></dl>
     <span id="coming-up" role="status" hidden></span>
     <span id="next-stop" hidden></span>
-    <button type="button" id="contracts" hidden>Contracts <span id="contracts-count"></span></button>
   </section>
 
   <section id="stats" class="panel strip" aria-label="Game and server performance" hidden>
@@ -99,139 +108,181 @@
       <li id="critical" data-level="critical"></li>
       <li id="sink-rate" data-level="warning" hidden>Sink rate</li>
       <li id="paused" data-level="warning">Game paused</li>
+      <li id="unseen" hidden></li>
     </ul>
     <p id="waiting" class="panel" data-for="Menu">Connected. Waiting for the game to send its state.</p>
 
-    <div class="column left" data-for="OnFoot Eva Gunner">
-      <section class="panel grow">
-        <h2>Vitals</h2>
-        <div class="bars spread" id="vital-bars"></div>
-      </section>
-    </div>
-    <div class="column centre" data-for="OnFoot Eva">
-      <section class="panel window grow">
-        <h2>Player</h2>
-        <svg id="figure" class="picture" viewBox="-110 -112 220 224" aria-hidden="true"></svg>
-        <dl class="callouts" id="body-values"></dl>
-      </section>
-    </div>
-    <div class="column right" data-for="OnFoot Eva">
-      <section class="panel grow">
-        <h2>Surroundings</h2>
-        <dl class="spread" id="env-values"></dl>
-      </section>
-    </div>
-
-    <div class="column left" data-for="Flight Mining Salvage">
-      <section class="panel grow">
-        <h2>Flight <span id="phase"></span></h2>
-        <div class="hero">
-          <p><span id="speed">—</span> <small id="speed-unit">m/s</small></p>
-          <div class="speed-trend" id="speed-trend" aria-hidden="true"><span><i id="speed-high"></i><i id="speed-low"></i></span></div>
-          <!-- The card turns under a fixed pointer, as on an aircraft's compass: ahead is up. -->
-          <svg class="compass" id="compass" viewBox="0 0 100 100" role="img" aria-label="Heading">
-            <circle cx="50" cy="50" r="47"/>
-            <g id="compass-card"><path d="M50 5v7" transform="rotate(30 50 50)"/><path d="M50 5v7" transform="rotate(60 50 50)"/><path d="M50 5v7" transform="rotate(120 50 50)"/><path d="M50 5v7" transform="rotate(150 50 50)"/><path d="M50 5v7" transform="rotate(210 50 50)"/><path d="M50 5v7" transform="rotate(240 50 50)"/><path d="M50 5v7" transform="rotate(300 50 50)"/><path d="M50 5v7" transform="rotate(330 50 50)"/><text x="50" y="20" class="north">N</text><text x="50" y="20" transform="rotate(90 50 50)">E</text><text x="50" y="20" transform="rotate(180 50 50)">S</text><text x="50" y="20" transform="rotate(270 50 50)">W</text></g>
-            <path class="ahead" d="M50 8l-6-9h12z"/>
-            <text id="heading" x="50" y="59">—</text>
-          </svg>
+    <!-- What goes in the columns is up to the player: layout.js. The large view covers the middle and right column. -->
+    <div class="column left" id="column-left"></div>
+    <div class="column centre" id="column-centre"></div>
+    <div class="column right" id="column-right"></div>
+    <div class="column wide" id="column-wide" hidden></div>
+    <section id="large" class="panel" aria-label="Contracts, route and load master" hidden>
+      <div class="large-head">
+        <div id="contracts-tabs" role="tablist" aria-label="Contracts">
+          <button type="button" role="tab" id="tab-list" aria-controls="pane-list" aria-selected="true">Contracts</button>
+          <button type="button" role="tab" id="tab-route" aria-controls="pane-route" aria-selected="false" tabindex="-1">Route</button>
+          <button type="button" role="tab" id="tab-load" aria-controls="pane-load" aria-selected="false" tabindex="-1">Load master</button>
         </div>
-        <!-- Two views in one place, below the speed: the usual readings, and the height scale near the ground. -->
-        <div class="flight-views" id="flight-views">
-          <dl class="spread" id="flight-values"></dl>
-          <div class="low">
-            <div class="low-readings">
-              <p>Above ground</p>
-              <p class="low-height"><span id="low-height">—</span> <small>m</small></p>
-              <p class="low-time" id="low-time"></p>
-              <dl id="low-values"></dl>
-            </div>
-            <div class="low-scale" id="low-scale" aria-hidden="true">
-              <svg viewBox="0 0 119 100" preserveAspectRatio="none"><path class="area"/><path class="line"/></svg>
-              <i class="mark"></i>
-              <span class="caption">Height, m</span>
-            </div>
-            <!-- A vertical speed indicator: 0 in the middle, climbing above it, sinking below. -->
-            <div class="low-scale vsi" id="low-vsi" aria-hidden="true">
-              <i class="rate"></i><i class="mark"></i>
-              <span class="caption">V/S, m/s</span>
-            </div>
-          </div>
-        </div>
+        <button type="button" id="contracts-done">Back</button>
+      </div>
+      <section id="pane-list" role="tabpanel" aria-labelledby="tab-list"><ul id="contracts-list"></ul></section>
+      <section id="pane-route" role="tabpanel" aria-labelledby="tab-route" hidden>
+        <div id="route-view"></div>
+        <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
       </section>
-      <section class="panel">
-        <h2>Fuel and boost</h2>
-        <div class="bars" id="supply-bars"></div>
-      </section>
-      <section class="panel">
-        <h2>Pilot</h2>
-        <dl class="chips" id="pilot-values"></dl>
-      </section>
-    </div>
-    <!-- In a gunner seat the ship's shields and hull matter more than the player figure. -->
-    <div class="column centre" data-for="Flight Mining Salvage Gunner">
-      <section class="panel window grow">
-        <h2>Ship status</h2>
-        <p class="hull" id="hull"><span>Hull</span> <output>—</output></p>
-        <ul id="alerts" aria-label="Alerts"></ul>
-        <svg id="shield-map" class="picture" viewBox="-200 -160 400 320" role="img" aria-label="Ship, no shield readings"></svg>
-        <!-- While the player's own model of the ship is being drawn: seen, and said by a screen reader now and then. -->
-        <p id="ship-model"><span aria-hidden="true"></span><span class="visually-hidden" role="status"></span></p>
-        <div class="gear" id="gear">
-          <svg viewBox="0 0 48 32" aria-hidden="true">
-            <path class="body" d="M3 11h42l-7-7H10z"/>
-            <g class="legs"><path d="M14 11v12M34 11v12"/><circle cx="14" cy="26" r="3.5"/><circle cx="34" cy="26" r="3.5"/></g>
-          </svg>
-          <span>Gear</span> <output>—</output>
-        </div>
-        <div class="ship-row">
-          <span id="master-mode" title="Master mode" hidden></span>
-          <ul class="lights" id="ship-values" aria-label="Ship switches"></ul>
-        </div>
-      </section>
-      <section class="panel" id="mode-panel" data-for="Flight Mining Salvage">
-        <div class="mode-head">
-          <h2 id="mode-title"></h2>
-          <span id="qt-alert" role="status" hidden></span>
-          <div class="mode-switch">
-            <span aria-hidden="true">Game mode</span>
-            <div id="mode-tabs" role="group" aria-label="Switch the game's mode"></div>
-          </div>
-        </div>
-        <div class="mode-body">
-          <div class="view" id="quantum-panel" data-view="quantum">
-            <dl class="jump" id="jump-values"></dl>
-            <dl class="pairs" id="quantum-values"></dl>
-          </div>
-          <div class="view" data-view="scan"><div class="controls" id="scan-controls"></div></div>
-          <div class="view" data-view="mining"><div class="controls" id="mining-controls"></div></div>
-          <div class="view" data-view="salvage"><div class="controls" id="salvage-controls"></div></div>
-          <!-- The flight assists, in every mode; hidden during a jump, when they do nothing. -->
-          <ul class="lights" id="assist-values" aria-label="Flight assists"></ul>
-        </div>
-      </section>
-    </div>
-    <div class="column right" data-for="Flight Mining Salvage Gunner">
-      <section class="panel" id="systems-panel">
-        <h2>Ship systems <span id="issues"></span></h2>
-        <ul class="systems" id="systems"></ul>
-      </section>
-      <section class="panel grow shrink" id="weapon-panel">
-        <h2>Weapons <span id="weapon-group"></span></h2>
-        <dl class="chips" id="weapon-values"></dl>
-        <ul class="lights" id="aiming-values" aria-label="Aiming"></ul>
-        <ul class="systems" id="weapon-list"></ul>
-        <p id="weapon-more" aria-hidden="true" hidden></p>
-      </section>
-    </div>
+      <section id="pane-load" role="tabpanel" aria-labelledby="tab-load" hidden><div id="load-view"></div></section>
+      <div class="large-foot"><p id="contracts-source" class="note"></p><button type="button" id="contracts-clear">Dismiss finished</button></div>
+    </section>
   </main>
+  <!-- Every panel that no column shows. The readings are still written here, as the deck finds them by id. -->
+  <div id="panels" hidden>
+    <section class="panel grow" data-panel="vitals">
+      <h2>Vitals</h2>
+      <div class="bars spread" id="vital-bars"></div>
+    </section>
+    <section class="panel window grow" data-panel="player">
+      <h2>Player</h2>
+      <svg id="figure" class="picture" viewBox="-110 -112 220 224" aria-hidden="true"></svg>
+      <dl class="callouts" id="body-values"></dl>
+    </section>
+    <section class="panel grow" data-panel="surroundings">
+      <h2>Surroundings</h2>
+      <dl class="spread" id="env-values"></dl>
+    </section>
+    <section class="panel grow" data-panel="flight">
+      <h2>Flight <span id="phase"></span></h2>
+      <div class="hero">
+        <p><span id="speed">—</span> <small id="speed-unit">m/s</small></p>
+        <div class="speed-trend" id="speed-trend" aria-hidden="true"><span><i id="speed-high"></i><i id="speed-low"></i></span></div>
+        <!-- The card turns under a fixed pointer, as on an aircraft's compass: ahead is up. -->
+        <svg class="compass" id="compass" viewBox="0 0 100 100" role="img" aria-label="Heading">
+          <circle cx="50" cy="50" r="47"/>
+          <g id="compass-card"><path d="M50 5v7" transform="rotate(30 50 50)"/><path d="M50 5v7" transform="rotate(60 50 50)"/><path d="M50 5v7" transform="rotate(120 50 50)"/><path d="M50 5v7" transform="rotate(150 50 50)"/><path d="M50 5v7" transform="rotate(210 50 50)"/><path d="M50 5v7" transform="rotate(240 50 50)"/><path d="M50 5v7" transform="rotate(300 50 50)"/><path d="M50 5v7" transform="rotate(330 50 50)"/><text x="50" y="20" class="north">N</text><text x="50" y="20" transform="rotate(90 50 50)">E</text><text x="50" y="20" transform="rotate(180 50 50)">S</text><text x="50" y="20" transform="rotate(270 50 50)">W</text></g>
+          <path class="ahead" d="M50 8l-6-9h12z"/>
+          <text id="heading" x="50" y="59">—</text>
+        </svg>
+      </div>
+      <!-- Two views in one place, below the speed: the usual readings, and the height scale near the ground. -->
+      <div class="flight-views" id="flight-views">
+        <dl class="spread" id="flight-values"></dl>
+        <div class="low">
+          <div class="low-readings">
+            <p>Above ground</p>
+            <p class="low-height"><span id="low-height">—</span> <small>m</small></p>
+            <p class="low-time" id="low-time"></p>
+            <dl id="low-values"></dl>
+          </div>
+          <div class="low-scale" id="low-scale" aria-hidden="true">
+            <svg viewBox="0 0 119 100" preserveAspectRatio="none"><path class="area"/><path class="line"/></svg>
+            <i class="mark"></i>
+            <span class="caption">Height, m</span>
+          </div>
+          <!-- A vertical speed indicator: 0 in the middle, climbing above it, sinking below. -->
+          <div class="low-scale vsi" id="low-vsi" aria-hidden="true">
+            <i class="rate"></i><i class="mark"></i>
+            <span class="caption">V/S, m/s</span>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="panel" data-panel="fuel">
+      <h2>Fuel and boost</h2>
+      <div class="bars" id="supply-bars"></div>
+    </section>
+    <section class="panel" data-panel="pilot">
+      <h2>Pilot</h2>
+      <dl class="chips" id="pilot-values"></dl>
+    </section>
+    <section class="panel window grow" data-panel="ship">
+      <h2>Ship status</h2>
+      <p class="hull" id="hull"><span>Hull</span> <output>—</output></p>
+      <ul id="alerts" aria-label="Alerts"></ul>
+      <svg id="shield-map" class="picture" viewBox="-200 -160 400 320" role="img" aria-label="Ship, no shield readings"></svg>
+      <!-- While the player's own model of the ship is being drawn: seen, and said by a screen reader now and then. -->
+      <p id="ship-model"><span aria-hidden="true"></span><span class="visually-hidden" role="status"></span></p>
+      <div class="gear" id="gear">
+        <svg viewBox="0 0 48 32" aria-hidden="true">
+          <path class="body" d="M3 11h42l-7-7H10z"/>
+          <g class="legs"><path d="M14 11v12M34 11v12"/><circle cx="14" cy="26" r="3.5"/><circle cx="34" cy="26" r="3.5"/></g>
+        </svg>
+        <span>Gear</span> <output>—</output>
+      </div>
+      <div class="ship-row">
+        <span id="master-mode" title="Master mode" hidden></span>
+        <ul class="lights" id="ship-values" aria-label="Ship switches"></ul>
+      </div>
+    </section>
+    <section class="panel" id="mode-panel" data-panel="mode">
+      <div class="mode-head">
+        <h2 id="mode-title"></h2>
+        <span id="qt-alert" role="status" hidden></span>
+        <div class="mode-switch">
+          <span aria-hidden="true">Game mode</span>
+          <div id="mode-tabs" role="group" aria-label="Switch the game's mode"></div>
+        </div>
+      </div>
+      <div class="mode-body">
+        <div class="view" id="quantum-panel" data-view="quantum">
+          <dl class="jump" id="jump-values"></dl>
+          <dl class="pairs" id="quantum-values"></dl>
+        </div>
+        <div class="view" data-view="scan"><div class="controls" id="scan-controls"></div></div>
+        <div class="view" data-view="mining"><div class="controls" id="mining-controls"></div></div>
+        <div class="view" data-view="salvage"><div class="controls" id="salvage-controls"></div></div>
+        <!-- The flight assists, in every mode; hidden during a jump, when they do nothing. -->
+        <ul class="lights" id="assist-values" aria-label="Flight assists"></ul>
+      </div>
+    </section>
+    <section class="panel" id="systems-panel" data-panel="systems">
+      <h2>Ship systems <span id="issues"></span></h2>
+      <ul class="systems" id="systems"></ul>
+    </section>
+    <section class="panel grow shrink" id="weapon-panel" data-panel="weapons">
+      <h2>Weapons <span id="weapon-group"></span></h2>
+      <dl class="chips" id="weapon-values"></dl>
+      <ul class="lights" id="aiming-values" aria-label="Aiming"></ul>
+      <ul class="systems" id="weapon-list"></ul>
+      <p id="weapon-more" aria-hidden="true" hidden></p>
+    </section>
+    <!-- Drawn by prospect.js. -->
+    <section class="panel module prospect" id="prospect" data-panel="prospect"></section>
+    <!-- For hauling: each answers one question, and all of them show the same stage of the route. Drawn by layout.js. -->
+    <section class="panel module" data-panel="hold">
+      <h2>Hold <span id="note-hold"></span></h2>
+      <div class="module-body" id="module-hold"></div>
+    </section>
+    <section class="panel module" data-panel="stage">
+      <h2>This stop <span id="note-stage"></span></h2>
+      <div class="module-body" id="module-stage"></div>
+    </section>
+    <section class="panel module" data-panel="next">
+      <h2>Coming stops <span id="note-next"></span></h2>
+      <div class="module-body" id="module-next"></div>
+    </section>
+    <section class="panel module" data-panel="route">
+      <h2>Route <span id="note-route"></span></h2>
+      <div class="module-body" id="module-route"></div>
+    </section>
+    <section class="panel module" data-panel="contracts">
+      <h2>Contracts <span id="note-contracts"></span></h2>
+      <div class="module-body" id="module-contracts"></div>
+    </section>
+    <section class="panel module" data-panel="where">
+      <h2>What goes where <span id="note-where"></span></h2>
+      <div class="module-body" id="module-where"></div>
+    </section>
+  </div>
+  <section id="arranger" class="panel" aria-label="Arrange the deck" hidden></section>
 
   <footer id="actions" class="panel" hidden>
     <div class="bar-head">
       <h2 class="visually-hidden">Actions</h2>
       <p id="result" role="status"></p>
       <ul id="toasts" aria-live="polite" aria-label="Notices"></ul>
+      <button type="button" id="place-save" title="Save the location the game just gave" hidden>Save place: <span id="place-save-name"></span></button>
       <button type="button" id="refinery" data-level="good" hidden>Refinery jobs done <span id="refinery-count"></span></button>
+      <button type="button" id="places" class="icon-button" aria-label="Places" title="Places" hidden></button>
       <span id="record-time"></span>
       <button type="button" id="record" class="icon-button" aria-label="Record session" title="Record session"><i class="rec-dot"></i></button>
       <button type="button" id="open-sessions" class="icon-button" aria-label="Recordings" title="Recordings"></button>
@@ -266,6 +317,8 @@
     <section id="pane-general" role="tabpanel" aria-labelledby="tab-general">
       <label class="check"><input type="checkbox" id="auto-connect"> Connect when the deck starts</label>
       <p class="note">Uses the passphrase the game saved on this PC, as the Connect button does. If none is found, the deck waits for you to connect.</p>
+      <p><button type="button" id="arrange-from-settings">Arrange the deck</button> <button type="button" id="layout-reset">Reset layout</button></p>
+      <p class="note">Which panels each screen shows, where and how large.</p>
       <label class="check"><input type="checkbox" id="game-line"> Show the game and server line</label>
       <p class="note">Frame rate, frame times, video memory, server rate, ping and shard, under the mission. Debug data.</p>
       <fieldset>
@@ -300,13 +353,21 @@
       <label class="check"><input type="checkbox" id="fleetyards-lookup"> Look up ship cargo grids on FleetYards.net</label>
       <p class="note">For the Route view in the Contracts window: checks whether the ticked contracts' boxes fit your ship, keeps the route within what it holds, and shows the ship's docking size. The deck sends the ship's class name (and, if that is not enough, up to three words of its name) to FleetYards.net, a community site. Like any web request, FleetYards also sees your IP address. Grids are looked up again after a week. Nothing else is sent. FleetYards' grid data comes from the game files.</p>
       <label class="check"><input type="checkbox" id="wiki-lookup"> Look up contracts and stations on the Star Citizen Wiki</label>
-      <p class="note">Shows who a contract is for, its reputation, what to bring, and which stations have a freight elevator or loading dock, and their hangar or landing pad size. Also plans the shortest route for the contracts you tick, which the deck works out on this PC. The deck sends the id of each kind of contract in the list (the same for every player), or its title if the wiki lacks that id, to api.star-citizen.wiki, a community site, and downloads its list of stations. It keeps them, and asks for a new game version at most once a day. Like any web request, the wiki also sees your IP address. Nothing else is sent. The wiki's data comes from the game files.</p>
+      <p class="note">Also for asteroid belts and places on the ground. Shows who a contract is for, its reputation, what to bring, and which stations have a freight elevator or loading dock, and their hangar or landing pad size. Also plans the shortest route for the contracts you tick, which the deck works out on this PC. The deck sends the id of each kind of contract in the list (the same for every player), or its title if the wiki lacks that id, to api.star-citizen.wiki, a community site, and downloads its lists of stations, planets and moons. It keeps them, and asks for a new game version at most once a day. Like any web request, the wiki also sees your IP address. Nothing else is sent. The wiki's data comes from the game files.</p>
       <label class="check"><input type="checkbox" id="next-stop-on"> Show the next stop of a planned route</label>
-      <p class="note">A quiet line beside the Contracts button, only while a route is planned.</p>
+      <p class="note">In the mission line, only while a route is planned.</p>
+      <label class="check"><input type="checkbox" id="showlocation-on"> Get my location from /showlocation</label>
+      <p class="note">Saves places you can find again. Reads the clipboard only while the game is in front, and keeps only the game's coordinates.</p>
+      <label class="check screen-position" hidden><input type="checkbox" id="screen-position-on"> Read my position off the screen</label>
+      <p class="note screen-position" hidden>Reads the r_DisplayInfo 1 text in the game's upper right corner, while Places is open or Jump and scan needs it. Drops your name, and saves no picture.</p>
+      <label class="check screen-position" hidden><input type="checkbox" id="screen-signature-on"> Read signatures off the screen</label>
+      <p class="note screen-position" hidden>For Jump and scan: reads the number on the tag in the middle, only in scan mode. Saves no picture.</p>
     </section>
     <section id="pane-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
       <label class="check"><input type="checkbox" id="red-alert-on"> Red alert</label>
       <p class="note">From the first hit or missile until 45 s without either: a red glow around the window, pulsing while hits land. Its klaxon is on the Sound tab.</p>
+      <label class="check"><input type="checkbox" id="fight-screen-on"> Change to the fight screen when red alert starts</label>
+      <p class="note">It stays until you leave it. Only the deck changes, never the game.</p>
       <label class="check"><input type="checkbox" id="hit-flash"> Flash on hits</label>
       <p class="note">The ship picture flashes red at each hit, and a shield face that loses shield glows bright for a moment. On foot and in EVA the game sends no hit light, so the player picture flashes when health drops suddenly.</p>
     </section>
@@ -319,6 +380,8 @@
         <label class="check"><input type="radio" name="sound-mode" value="voice"> Spoken call-outs, and tones with the warnings and alerts</label>
       </fieldset>
       <label class="check"><input type="checkbox" id="klaxon"> Red alert klaxon and missile warning</label>
+      <label class="check"><input type="checkbox" id="leave-sound"> Leave quantum, for Jump and scan. Also with the sound off</label>
+      <label class="check"><input type="checkbox" id="target-sound"> Say the targets that Jump and scan finds. Also with the sound off</label>
       <label for="sound-volume">Volume</label>
       <input type="range" id="sound-volume" min="0" max="100" step="5">
       <p id="sound-voice" class="note"></p>
@@ -351,22 +414,6 @@
     </section>
     <form method="dialog"><button type="button" id="settings-reset">Reset settings</button> <button class="primary">Done</button></form>
   </dialog>
-  <dialog id="contracts-dialog" aria-labelledby="contracts-title">
-    <h2 id="contracts-title">Contracts</h2>
-    <div id="contracts-tabs" role="tablist" aria-label="Contracts">
-      <button type="button" role="tab" id="tab-list" aria-controls="pane-list" aria-selected="true">Contracts</button>
-      <button type="button" role="tab" id="tab-route" aria-controls="pane-route" aria-selected="false" tabindex="-1">Route</button>
-      <button type="button" role="tab" id="tab-load" aria-controls="pane-load" aria-selected="false" tabindex="-1">Load master</button>
-    </div>
-    <section id="pane-list" role="tabpanel" aria-labelledby="tab-list"><ul id="contracts-list"></ul></section>
-    <section id="pane-route" role="tabpanel" aria-labelledby="tab-route" hidden>
-      <div id="route-view"></div>
-      <section id="cargo-plan" aria-label="Cargo plan" hidden></section>
-    </section>
-    <section id="pane-load" role="tabpanel" aria-labelledby="tab-load" hidden><div id="load-view"></div></section>
-    <p id="contracts-source" class="note"></p>
-    <form method="dialog"><button type="button" id="contracts-clear">Dismiss finished</button> <button class="primary" id="contracts-done">Done</button></form>
-  </dialog>
   <dialog id="incidents-dialog" aria-labelledby="incidents-title">
     <h2 id="incidents-title">Incidents</h2>
     <p class="note">Who did what to you, from the game's log and telemetry, with other players' names as the game wrote them. Kept on this PC for 30 days and never sent anywhere: copy or save an incident to attach it to a bug report.</p>
@@ -374,6 +421,25 @@
     <ol id="incidents-list"></ol>
     <p id="incidents-result" role="status"></p>
     <form method="dialog"><button type="button" id="incidents-copy">Copy all shown</button> <button type="button" id="incidents-save">Save all shown</button> <button class="primary">Done</button></form>
+  </dialog>
+  <dialog id="places-dialog" aria-labelledby="places-title">
+    <h2 id="places-title">Places</h2>
+    <section id="places-now" aria-label="Last location">
+      <h3>Last location</h3>
+      <p id="places-none"><span id="places-how"></span> <button type="button" id="places-settings" hidden>Turn on</button></p>
+      <div id="places-last" hidden>
+        <p><strong id="places-last-where"></strong> <span id="places-last-time"></span></p>
+        <form id="places-save-form">
+          <input id="places-name" aria-label="Name" maxlength="60" autocomplete="off" spellcheck="false">
+          <button class="primary" id="places-save">Save</button>
+        </form>
+      </div>
+      <p id="places-screen" hidden></p>
+    </section>
+    <h3>Saved places</h3>
+    <p id="places-undo" role="status" hidden><span></span> <button type="button">Undo</button></p>
+    <ul id="places-list"></ul>
+    <form method="dialog"><button class="primary" id="places-done">Done</button></form>
   </dialog>
   <dialog id="refinery-dialog" aria-labelledby="refinery-title">
     <h2 id="refinery-title">Finished refinery jobs</h2>
@@ -405,6 +471,15 @@
   <script src="loadmaster.js"></script>
   <script src="ships.js"></script>
   <script src="hold3d.js"></script>
+  <script src="layout.js"></script>
+  <script src="signatures.js"></script>
+  <script src="signatures-data.js"></script>
+  <script src="belts.js"></script>
+  <script src="belts-data.js"></script>
+  <script src="ground.js"></script>
   <script src="app.js"></script>
+  <script src="prospect-data.js"></script>
+  <script src="places.js"></script>
+  <script src="prospect.js"></script>
 </body>
 </html>

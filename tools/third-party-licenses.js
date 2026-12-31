@@ -87,7 +87,7 @@ const SCRIPTS = [
   },
   {
     file: 'meshopt_decoder.js',
-    sha256: '7dce355e9aec3dc3898539abe028b4982b3e52867e0a9eb1fa243c85a84ff0a4',
+    sha256: '7605fc9f138eaa403c0061c80de1cc9375b5509611318ce87dd04b1a17ef93aa',
     name: 'meshoptimizer 1.3, reference decoder in JavaScript',
     licence: 'MIT',
     source: 'https://github.com/zeux/meshoptimizer/blob/v1.3/js/meshopt_decoder_reference.js',
