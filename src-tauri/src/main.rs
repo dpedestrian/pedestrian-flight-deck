@@ -9,6 +9,8 @@ mod game_window;
 #[cfg(debug_assertions)]
 mod mock;
 mod migrate;
+#[cfg(windows)]
+mod one_deck;
 #[cfg(all(windows, feature = "screen-position"))]
 mod capture;
 #[cfg(all(windows, feature = "screen-position"))]
@@ -504,16 +506,19 @@ fn can_read_screen_position() -> bool {
     cfg!(all(windows, feature = "screen-position"))
 }
 
-/// Starts or stops reading the position off the screen; each reading is a `screen-position` event. The window asks
-/// for it only when the player turned it on, and only while its Places window or its Jump and scan panel needs it.
+/// Reads the position off the screen as often as `need` says, or not at all; each reading is a `screen-position` event.
+/// The window asks for it only when the player turned it on, and only while its Places window or its Jump and scan panel
+/// needs it. A reader that has done what was needed has ended by itself.
 #[cfg(all(windows, feature = "screen-position"))]
 #[tauri::command]
-async fn read_screen_position(app: AppHandle, coordinates: State<'_, Coordinates>, on: bool) -> Result<(), String> {
+async fn read_screen_position(app: AppHandle, coordinates: State<'_, Coordinates>, need: Option<screen_position::Need>) -> Result<(), String> {
     let mut reader = locked(&coordinates.screen);
-    if !on {
+    let Some(need) = need else {
         *reader = None;
-    } else if reader.is_none() {
-        *reader = Some(screen_position::start(game_window::in_front_or_beside_the_deck, move |reading| {
+        return Ok(());
+    };
+    if !reader.as_ref().is_some_and(|reader| reader.goes_on(need)) {
+        *reader = Some(screen_position::start(need, game_window::in_front_or_beside_the_deck, move |reading| {
             if let Err(error) = app.emit("screen-position", reading) {
                 eprintln!("could not send a position to the window: {error}");
             }
@@ -524,8 +529,8 @@ async fn read_screen_position(app: AppHandle, coordinates: State<'_, Coordinates
 
 #[cfg(not(all(windows, feature = "screen-position")))]
 #[tauri::command]
-async fn read_screen_position(on: bool) -> Result<(), String> {
-    if on { Err("This build can't read the screen".into()) } else { Ok(()) }
+async fn read_screen_position(need: Option<String>) -> Result<(), String> {
+    if need.is_some() { Err("This build can't read the screen".into()) } else { Ok(()) }
 }
 
 /// Starts or stops reading the number on the radar signature tag off the screen; each picture gives `screen-signature`
@@ -600,11 +605,13 @@ async fn open_log_folder() -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    let Some(first) = one_deck::claim() else { return };
     migrate::run(); // before the window opens, while the old WebView data is not in use
     crash::start();
     #[cfg(debug_assertions)]
     crash::test_crash();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(Telemetry::default())
         .manage(Notices::default())
         .manage(Coordinates::default())
@@ -641,10 +648,24 @@ fn main() {
             open_source_site
         ])
         .build(tauri::generate_context!())
-        .expect("error while starting Pedestrian Flight Deck")
-        .run(|_, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                crash::closed();
+        .expect("error while starting Pedestrian Flight Deck");
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let handle = app.handle().clone();
+        first.watch(move || {
+            if let Some(window) = handle.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+                one_deck::to_front(window.0 as isize);
             }
         });
+    }
+    #[cfg(windows)]
+    let mut first = Some(first);
+    app.run(move |_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            crash::closed();
+            #[cfg(windows)]
+            drop(first.take()); // From here on a new start opens a deck of its own.
+        }
+    });
 }

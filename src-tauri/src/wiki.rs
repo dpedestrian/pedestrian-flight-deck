@@ -1,7 +1,7 @@
 //! Looks up contracts and stations on the Star Citizen Wiki (api.star-citizen.wiki), for the
-//! Contracts window: who a contract is for, its reputation, its largest box, and which stations
-//! have a freight elevator or a loading dock. The list of stations also gives the markers a ship can
-//! jump to and the stars, planets and moons, for the way to an asteroid belt and for saved places.
+//! Contracts window: who a contract is for, its reputation, its largest box, its pickup, and which
+//! stations have a freight elevator or a loading dock. The list of stations also gives the markers a
+//! ship can jump to and the stars, planets and moons, for the way to an asteroid belt and for saved places.
 //!
 //! Off by default: the deck calls this only when the player turned on the wiki lookup in Settings.
 //! Stations come as whole lists, the same for everyone. A contract is asked for by the id of its
@@ -47,9 +47,9 @@ pub struct Place {
     pub x: f64,
     pub y: f64,
     pub z: f64,
-    /// x and y from the centre of its planet or moon, or of the Lagrange point it is at, as the game's
-    /// log counts them; none if it is at neither. z is the same from there: all centres are at height 0.
-    pub local: Option<[f64; 2]>,
+    /// The position from the centre of its planet or moon, or of the Lagrange point it is at, as the game's
+    /// log counts it; none if it is at neither. Most centres are at height 0, but not ArcCorp's Lagrange points.
+    pub local: Option<[f64; 3]>,
     /// A city: its spaceport, where the cargo goes, is some kilometres from the wiki's one position.
     pub city: bool,
     pub elevator: bool,
@@ -108,6 +108,8 @@ pub struct Contract {
     pub illegal: bool,
     /// The largest box of its cargo, in SCU.
     pub max_box: Option<u32>,
+    /// Where its cargo is picked up, if the wiki has one name for that.
+    pub pickup: Option<String>,
     /// The wiki does not have this very kind: this is what all its contracts of the same title share.
     pub by_title: bool,
 }
@@ -187,6 +189,9 @@ struct RawContract {
     #[serde(default)]
     illegal: bool,
     hauling_orders: Option<Vec<RawOrder>>,
+    /// What can stand in each gap of its text, such as "Location|Address": lists of names. Any shape, as only one of them is used.
+    #[serde(default)]
+    mission_tokens: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -261,22 +266,22 @@ fn bodies(positions: &[RawPosition], sizes: Vec<RawBody>) -> Vec<Body> {
 
 fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> {
     let amenities: HashMap<String, Vec<Amenity>> = locations.into_iter().map(|l| (l.uuid, l.amenities)).collect();
-    let bodies: HashMap<String, (f64, f64, bool)> = positions
+    let bodies: HashMap<String, ([f64; 3], bool)> = positions
         .iter()
         .filter(|p| p.kind == "Planet" || p.kind == "Moon")
-        .map(|p| (p.uuid.clone(), (p.x, p.y, p.kind == "Planet")))
+        .map(|p| (p.uuid.clone(), ([p.x, p.y, p.z], p.kind == "Planet")))
         .collect();
     // Not "HUR L5-A" and its like: travel markers beside a point, right at its station.
-    let points: Vec<(String, f64, f64)> = positions
+    let points: Vec<(String, [f64; 3])> = positions
         .iter()
         .filter(|p| p.kind == "LagrangePoint" && !p.name.contains('-'))
-        .map(|p| (p.system.clone(), p.x, p.y))
+        .map(|p| (p.system.clone(), [p.x, p.y, p.z]))
         .collect();
     // The wiki does not say which Lagrange point a station is at: the nearest, if it is near one.
     let point = |p: &RawPosition| {
-        let far = |c: &(String, f64, f64)| (p.x - c.1).hypot(p.y - c.2);
+        let far = |c: &(String, [f64; 3])| (p.x - c.1[0]).hypot(p.y - c.1[1]);
         let near = points.iter().filter(|c| c.0 == p.system).min_by(|a, b| far(a).total_cmp(&far(b)))?;
-        (far(near) < AT_POINT_M).then_some((near.1, near.2))
+        (far(near) < AT_POINT_M).then_some(near.1)
     };
     positions
         .into_iter()
@@ -293,8 +298,8 @@ fn join(positions: Vec<RawPosition>, locations: Vec<RawLocation>) -> Vec<Place> 
                 x: p.x,
                 y: p.y,
                 z: p.z,
-                local: body.map(|(x, y, _)| (*x, *y)).or_else(|| point(&p)).map(|(x, y)| [p.x - x, p.y - y]),
-                city: p.kind == "LandingZone" && body.is_some_and(|(_, _, planet)| *planet),
+                local: body.map(|(at, _)| *at).or_else(|| point(&p)).map(|[x, y, z]| [p.x - x, p.y - y, p.z - z]),
+                city: p.kind == "LandingZone" && body.is_some_and(|(_, planet)| *planet),
                 elevator,
                 dock,
                 hangar: largest("Hangar"),
@@ -334,6 +339,19 @@ pub fn lists() -> Result<Lists, String> {
     Ok(Lists { places, markers, bodies })
 }
 
+/// The one name the wiki has for the place where a contract starts. Several names are all the places that the
+/// game chooses from, so they tell nothing. A contract with a second pickup has "Location1|Address" and so on too.
+fn pickup(tokens: &serde_json::Value) -> Option<String> {
+    let more = |key: &String| key.strip_prefix("Location").and_then(|k| k.strip_suffix("|Address")).is_some_and(|nth| !nth.is_empty());
+    if tokens.as_object()?.keys().any(more) {
+        return None;
+    }
+    match tokens["Location|Address"].as_array()?.as_slice() {
+        [name] => plain(name.as_str()?),
+        _ => None,
+    }
+}
+
 fn contract_from(raw: RawContract) -> Contract {
     let description = raw.description.unwrap_or_default().to_ascii_lowercase();
     Contract {
@@ -357,6 +375,7 @@ fn contract_from(raw: RawContract) -> Contract {
             .filter(|size| (1.0..=32.0).contains(size))
             .map(|size| size as u32)
             .max(),
+        pickup: pickup(&raw.mission_tokens),
         by_title: false,
     }
 }
@@ -375,6 +394,7 @@ fn shared(contracts: Vec<Contract>) -> Option<Contract> {
         tractor_beam: all(&|c| c.tractor_beam),
         illegal: all(&|c| c.illegal),
         max_box: first.max_box.filter(|_| all(&|c| c.max_box == first.max_box)),
+        pickup: None, // Contracts of one title start at many places, and the wiki may lack some of them.
         by_title: true,
     })
 }
@@ -419,13 +439,15 @@ mod tests {
     fn reads_a_contract() {
         let json = r#"{"data":{"mission_giver":"A Hauling Company","other":1,"description":"Bring a <EM4>handheld tractor beam</EM4>.",
             "reputation_gained":[{"scope":"Hauling","amount":1000,"tier":"x"},{"scope":null,"amount":5},{"scope":"Affinity","amount":null}],
-            "illegal":false,"hauling_orders":[{"max_container_size":32},{"max_container_size":null},{"max_container_size":900}]}}"#;
+            "illegal":false,"hauling_orders":[{"max_container_size":32},{"max_container_size":null},{"max_container_size":900}],
+            "mission_tokens":{"Contractor":["A Hauling Company"],"Location|Address":["Made Station"]}}}"#;
         assert_eq!(contract_from(answer::<RawContract>(json.as_bytes()).unwrap().data), Contract {
             giver: Some("A Hauling Company".into()),
             reputation: vec![Reputation { scope: "Hauling".into(), amount: 1000 }],
             tractor_beam: true,
             illegal: false,
             max_box: Some(32),
+            pickup: Some("Made Station".into()),
             by_title: false,
         });
         // A bounty: most of it is null.
@@ -436,9 +458,32 @@ mod tests {
             tractor_beam: false,
             illegal: false,
             max_box: None,
+            pickup: None,
             by_title: false,
         });
         assert!(answer::<RawContract>(b"<html>").is_err());
+    }
+
+    #[test]
+    fn names_a_pickup_only_if_there_is_one() {
+        let named = |tokens: &str| contract_from(answer::<RawContract>(format!(r#"{{"data":{{"mission_tokens":{tokens}}}}}"#).as_bytes()).unwrap().data).pickup;
+        assert_eq!(named(r#"{"Location|Address":[" Made Station at the L4 Lagrange of Made I "]}"#).as_deref(), Some("Made Station at the L4 Lagrange of Made I"));
+        // Several to choose from, a second pickup, no clean name, and shapes the deck does not expect.
+        for none in [
+            r#"{"Location|Address":["Station A","Station B"]}"#,
+            r#"{"Location|Address":["Station A"],"Location1|Address":["Station B"]}"#,
+            r#"{"Location|Address":["<EM4>Station A</EM4>"]}"#,
+            r#"{"Location|Address":["[Location|Address]"]}"#,
+            r#"{"Location|Address":[]}"#,
+            r#"{"Location|Address":[7]}"#,
+            r#"{"Location|Address":"Station A"}"#,
+            r#"{"Destination|Address":["Station A"]}"#,
+            "[]",
+            "null",
+            "7",
+        ] {
+            assert_eq!(named(none), None, "{none}");
+        }
     }
 
     #[test]
@@ -449,10 +494,11 @@ mod tests {
             tractor_beam: true,
             illegal: amount == 1,
             max_box,
+            pickup: Some("Made Station".into()),
             by_title: false,
         };
         let both = shared(vec![made("A", 1, Some(8)), made("A", 2, Some(8))]).unwrap();
-        assert_eq!(both, Contract { giver: Some("A".into()), reputation: vec![], tractor_beam: true, illegal: false, max_box: Some(8), by_title: true });
+        assert_eq!(both, Contract { giver: Some("A".into()), reputation: vec![], tractor_beam: true, illegal: false, max_box: Some(8), pickup: None, by_title: true });
         assert_eq!(shared(vec![made("A", 1, None), made("B", 1, Some(8))]).unwrap().giver, None);
         assert_eq!(shared(vec![]), None);
         assert_eq!(encoded("What’s #1?"), "What%E2%80%99s%20%231%3F");
@@ -482,7 +528,7 @@ mod tests {
         let places = join(
             vec![
                 RawPosition { hidden: true, ..of("p", "Planet", 10.0) },
-                RawPosition { parent_uuid: None, ..of("HUR L5", "LagrangePoint", 5e8) },
+                RawPosition { parent_uuid: None, z: 9.0, ..of("HUR L5", "LagrangePoint", 5e8) },
                 RawPosition { parent_uuid: None, ..of("HUR L5-A", "LagrangePoint", 5e8 - 7.0) },
                 of("city", "LandingZone", 13.0),
                 RawPosition { y: 6.0, ..of("post", "Outpost", 13.0) },
@@ -491,7 +537,7 @@ mod tests {
             vec![with("city", &[]), with("post", &[]), with("station", &[])],
         );
         let found: Vec<_> = places.iter().map(|p| (p.name.as_str(), p.local, p.city)).collect();
-        assert_eq!(found, [("city", Some([3.0, 0.0]), true), ("post", Some([3.0, 4.0]), false), ("station", Some([-7.0, 0.0]), false)]);
+        assert_eq!(found, [("city", Some([3.0, 0.0, 0.0]), true), ("post", Some([3.0, 4.0, 0.0]), false), ("station", Some([-7.0, 0.0, -6.0]), false)]);
     }
 
     #[test]
@@ -537,6 +583,9 @@ mod tests {
         assert!(version().unwrap().contains('.'));
         let hauling = contract("9af135a8-0296-4758-827b-5c44cd0e068a", "").unwrap().unwrap();
         assert!(hauling.tractor_beam && hauling.max_box == Some(32) && !hauling.reputation.is_empty(), "{hauling:?}");
+        assert_eq!(hauling.pickup, None); // Two pickups, each from many places.
+        let direct = contract("c4de1ea8-9853-4caf-9e49-a6f35e0a6c72", "").unwrap().unwrap();
+        assert_eq!(direct.pickup.as_deref(), Some("Baijini Point"));
         let unlisted = "00000000-0000-4000-8000-000000000001";
         assert_eq!(contract(unlisted, "No contract has this title").unwrap(), None);
         let patrol = contract(unlisted, "See What’s Out There").unwrap().unwrap();
@@ -549,7 +598,7 @@ mod tests {
         let area18 = places.iter().find(|p| p.name == "Area18").unwrap();
         assert!(area18.city && area18.local.is_some(), "{area18:?}");
         let high_course = places.iter().find(|p| p.name.starts_with("HUR-L5")).unwrap();
-        assert!(high_course.local.is_some_and(|[x, _]| x.abs() > 1e5), "{high_course:?}");
+        assert!(high_course.local.is_some_and(|[x, ..]| x.abs() > 1e5), "{high_course:?}");
         assert!(places.iter().any(|p| p.name == "Brio's Breaker Yard"));
         assert!(markers.iter().any(|m| m.name.starts_with("HUR-L5 ") && m.quantum) && markers.iter().any(|m| m.name == "CRU L2" && !m.quantum), "{markers:?}");
         let hurston = bodies.iter().find(|b| b.name == "Hurston").unwrap();

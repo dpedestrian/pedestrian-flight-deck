@@ -613,7 +613,9 @@ const deckLayout = (() => {
       : plan.map((stop, i) => ({ name: stopPlace(route, stop).name, label: String(i + 1), acts: stopActions(route, stop).map((act) => ({ what: act.what, tag: act.contract.c.letter && drawLetter(document.createElement('span'), act.contract.c, act.tag ?? act.contract.c.letter) })) }));
     const at = Math.max(0, Math.min(items.length ? items.findIndex((item) => item.classList.contains('next')) : loadStop.at, stops.length - 1));
     const go = (i) => { loadStop = { ...loadStop, at: i, loaded: false }; drawRoute(); };
-    const why = (stops.length ? '' : [...look.querySelectorAll(':scope > p')].find((p) => p.textContent)?.textContent) || (listedContracts().some(([, c]) => !c.ended && isCargoContract(c)) ? 'There is no route yet: open the Contracts window to see why.' : NONE);
+    // Without the words of a button in it: there is none here to press.
+    const wordsOf = (p) => [...p.childNodes].filter((n) => n.nodeName !== 'BUTTON').map((n) => n.textContent).join('').trim();
+    const why = (stops.length ? '' : [...look.querySelectorAll(':scope > p')].map(wordsOf).find(Boolean)) || (listedContracts().some(([, c]) => !c.ended && isCargoContract(c)) ? 'There is no route yet: open the Contracts window to see why.' : NONE);
     const parts = { route, stowage, look, items, plan, stops, at, go, why };
     for (const id of shown) {
       const body = $(`module-${id}`);

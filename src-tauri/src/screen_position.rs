@@ -1,7 +1,8 @@
 //! Reads the player's position off the screen, from the text of the game's own `r_DisplayInfo 1`.
 //!
 //! Only if the player turned it on, only while the page asks for it (Places or the Jump and scan panel), and only
-//! while the game or the deck is in front (game_window.rs). About once a second, on a thread of its own with low priority.
+//! while the game or the deck is in front (game_window.rs). On a thread of its own with low priority, which mostly ends
+//! after one sure position. [`Need`] tells how often it reads.
 //!
 //! Two lines hold the position: `Zone: SolarSystem_... Pos: ...` and right under it `Zone: Root Pos: ...`. They end at
 //! the right edge with the same text, and no other two lines there do. [`twins`] finds them by that, in the
@@ -13,10 +14,10 @@
 //! stays. How bright the text is gets measured each time, since HDR and the game's settings change it.
 //! The pictures (`capture.rs`) are dropped once read, and never saved. The text stays in `position_text.rs`.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows::core::{Result, HSTRING};
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -31,11 +32,25 @@ use crate::game_window::GameWindow;
 use crate::position_text::{positions, system, Look, Position, Refused, Word};
 use crate::screen_lines::{common_line, doubts, light, line, twins, Ink, Light, Twins, LONGEST};
 
+/// How often the page needs a position. An open capture costs the game frames, so it is only kept where pictures follow
+/// each other closely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Need {
+    /// One that is sure, then the reader ends. Until then about once a second, and after [`PATIENCE`] as for `Slow`.
+    Once,
+    /// Every few seconds, and nothing is captured in between: the player tracks a place.
+    Slow,
+    /// About once a second: a jump that nobody planned.
+    Live,
+}
+
 /// What the page hears about each reading.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Reading {
-    Read { x: f64, y: f64, z: f64, system: Option<&'static str>, at_unix_ms: i64 },
+    /// `sure`: it goes with one read shortly before.
+    Read { x: f64, y: f64, z: f64, system: Option<&'static str>, at_unix_ms: i64, sure: bool },
     NotRead { why: Why },
 }
 
@@ -81,6 +96,8 @@ struct Track {
     /// How fast the player was at the last one, in m/s.
     speed: f64,
     doubted: Option<Seen>,
+    /// Whether the last one goes with one from shortly before. The very first is believed, but may have a wrong digit.
+    sure: bool,
     /// The star system's name can't be read each time. It stays true while nothing says that the player left.
     system: Option<&'static str>,
 }
@@ -98,10 +115,11 @@ impl Track {
                 return false;
             }
         };
+        let sure = from != new && at - from.1 <= GAP_MS;
         if self.last.is_some_and(|last| at - last.1 > GAP_MS || speed(last, from) > FASTEST_M_S) {
             self.system = None;
         }
-        *self = Self { last: Some(new), speed: speed(from, new), doubted: None, system: self.system };
+        *self = Self { last: Some(new), speed: speed(from, new), doubted: None, sure, system: self.system };
         true
     }
 
@@ -116,6 +134,16 @@ impl Track {
 const EVERY: Duration = Duration::from_secs(1);
 const REST: u32 = 8;
 const LONGEST_PAUSE: Duration = Duration::from_secs(3);
+/// From one reading to the next for [`Need::Slow`], with the capture closed in between.
+const SLOW: Duration = Duration::from_secs(5);
+/// After looking for so long without a sure position, [`Need::Once`] goes slow too: most likely `r_DisplayInfo` is off.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long to wait after a reading that took this long.
+fn pause(slow: bool, taken: Duration) -> Duration {
+    if slow { SLOW.saturating_sub(taken).max(EVERY) } else { (taken * REST).clamp(EVERY, LONGEST_PAUSE) }
+}
+
 /// The part of the window where the lines are searched: this much of its width and height, from the upper right.
 const CORNER: (f32, f32) = (0.55, 0.25);
 /// The lines keep their height in a small window, so there it is a larger part. In pixels.
@@ -259,25 +287,52 @@ impl Recognise {
     }
 }
 
-type Stop = Arc<(Mutex<bool>, Condvar)>;
+/// What the page asked for, and whether the reader has yet to notice.
+#[derive(Clone, Copy)]
+struct Asked {
+    need: Need,
+    anew: bool,
+}
+
+/// What the reader is to do. None: stop, or it has ended by itself.
+type Wanted = Arc<(Mutex<Option<Asked>>, Condvar)>;
+
+fn locked(wanted: &Wanted) -> MutexGuard<'_, Option<Asked>> {
+    wanted.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// A running reader. Dropping it stops it, without waiting for a reading that is under way.
-pub struct Reader(Stop);
+pub struct Reader(Wanted);
+
+impl Reader {
+    /// Goes on with another need, or begins anew with the same. False: the reader has ended, so a new one must be started.
+    pub fn goes_on(&self, need: Need) -> bool {
+        let mut wanted = locked(&self.0);
+        if wanted.is_none() {
+            return false;
+        }
+        *wanted = Some(Asked { need, anew: true });
+        self.0 .1.notify_all();
+        true
+    }
+}
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        *self.0 .0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        *locked(&self.0) = None;
         self.0 .1.notify_all();
     }
 }
 
-/// Calls `send` after each reading, until the reader is dropped. `game` gives the game's window while it may be read.
+/// Calls `send` after each reading, until the reader is dropped or has done what was needed. `game` gives the game's
+/// window while it may be read.
 pub fn start(
+    need: Need,
     game: impl Fn() -> Option<GameWindow> + Send + 'static,
     send: impl Fn(Reading) + Send + 'static,
 ) -> std::result::Result<Reader, String> {
-    let stop = Stop::default();
-    let stopped = Arc::clone(&stop);
+    let wanted: Wanted = Arc::new((Mutex::new(Some(Asked { need, anew: false })), Condvar::new()));
+    let asked = Arc::clone(&wanted);
     std::thread::Builder::new()
         .name("screen position".into())
         .spawn(move || {
@@ -288,35 +343,104 @@ pub fn start(
                 SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 if RoInitialize(RO_INIT_MULTITHREADED).is_err() {
                     send(Reading::NotRead { why: Why::NoRecognition });
+                    *locked(&asked) = None;
                     return;
                 }
             }
-            run(&stopped, &game, &send);
+            match Recognise::new() {
+                Some(recognise) => run(&asked, Sight { recognise, eye: Eye::default() }, &game, &send),
+                None => send(Reading::NotRead { why: Why::NoRecognition }),
+            }
+            *locked(&asked) = None;
             unsafe { RoUninitialize() };
         })
         .map_err(|e| e.to_string())?;
-    Ok(Reader(stop))
+    Ok(Reader(wanted))
 }
 
-fn run(stop: &Stop, game: &dyn Fn() -> Option<GameWindow>, send: &dyn Fn(Reading)) {
-    let Some(recognise) = Recognise::new() else {
-        send(Reading::NotRead { why: Why::NoRecognition });
-        return;
-    };
-    let mut eye = Eye::default();
+/// What reads the game's window, and the clock. In the tests they are not the real ones.
+trait Looks {
+    /// One reading. The capture stays open for the next one.
+    fn look(&mut self, game: Option<GameWindow>, track: &mut Track) -> Reading;
+    /// Ends the capture, until the next reading.
+    fn close(&mut self);
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    /// Waits this long, or until something else is asked for.
+    fn wait<'a>(&self, asked: &'a Wanted, wanted: MutexGuard<'a, Option<Asked>>, long: Duration) -> MutexGuard<'a, Option<Asked>> {
+        asked.1.wait_timeout(wanted, long).unwrap_or_else(|poisoned| poisoned.into_inner()).0
+    }
+}
+
+struct Sight {
+    recognise: Recognise,
+    eye: Eye,
+}
+
+impl Looks for Sight {
+    fn look(&mut self, game: Option<GameWindow>, track: &mut Track) -> Reading {
+        self.eye.look(&self.recognise, game, track)
+    }
+
+    fn close(&mut self) {
+        self.eye.camera = None;
+    }
+}
+
+fn run(asked: &Wanted, mut sight: impl Looks, game: &dyn Fn() -> Option<GameWindow>, send: &dyn Fn(Reading)) {
     let mut track = Track::default();
+    // For how long it has looked for a sure position. Only time in which the game could be read counts.
+    let (mut looked, mut counted) = (Duration::ZERO, sight.now());
+    let mut confirmed = false;
     loop {
-        let begun = Instant::now();
-        let reading = eye.look(&recognise, game(), &mut track);
-        let taken = begun.elapsed();
-        let done = stop.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *done {
-            return;
+        let begun = sight.now();
+        let doubted = track.doubted;
+        let reading = sight.look(game(), &mut track);
+        let ended = sight.now();
+        let (taken, away) = (ended - begun, reading == Reading::NotRead { why: Why::NotInFront });
+        if !away {
+            looked += ended - counted;
         }
-        send(reading);
-        let (done, _) = stop.1.wait_timeout(done, (taken * REST).clamp(EVERY, LONGEST_PAUSE)).unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *done {
-            return;
+        counted = ended;
+        // A new position needs another one soon to be sure. Just one quick try, or a bad picture could keep the capture open.
+        let found = matches!(reading, Reading::Read { .. }) || (track.doubted.is_some() && track.doubted != doubted);
+        confirmed = found && !confirmed;
+        let mut wanted = locked(asked);
+        let Some(Asked { need, .. }) = *wanted else { return };
+        match reading {
+            Reading::Read { sure: true, .. } if need == Need::Once => {
+                sight.close();
+                *wanted = None;
+                send(reading);
+                return;
+            }
+            // No later one would put it right, if the game goes out of front now.
+            Reading::Read { .. } if need == Need::Once => {}
+            _ => send(reading),
+        }
+        // The need can change during the pause, and the pause with it.
+        loop {
+            let Some(now) = wanted.as_mut() else { return };
+            if std::mem::take(&mut now.anew) {
+                (looked, counted) = (Duration::ZERO, sight.now());
+            }
+            let slow = match now.need {
+                Need::Once => looked >= PATIENCE && !confirmed,
+                Need::Slow => true,
+                Need::Live => false,
+            };
+            if slow {
+                sight.close();
+            }
+            // Whether the game is in front again costs next to nothing to ask.
+            let left = (ended + pause(slow && !away, taken)).saturating_duration_since(sight.now());
+            if left.is_zero() {
+                break;
+            }
+            wanted = sight.wait(asked, wanted, left);
         }
     }
 }
@@ -346,7 +470,7 @@ impl Eye {
         match found {
             Ok(p) if track.believes(p.metres, at_unix_ms) => {
                 let [x, y, z] = p.metres;
-                Reading::Read { x, y, z, system: track.system(p.system), at_unix_ms }
+                Reading::Read { x, y, z, system: track.system(p.system), at_unix_ms, sure: track.sure }
             }
             Ok(_) => not(Why::Jump),
             Err(Refused::NoLines) => not(Why::NoLines),
@@ -441,6 +565,302 @@ mod tests {
         assert_eq!(seen(-9e10, 16_000, None), None);
         assert_eq!(seen(-9e10, 17_000, None), Some(None)); // An impossible step that is true.
         assert_eq!(seen(-9e10, 18_000, Some("Pyro")), Some(Some("Pyro")));
+    }
+
+    #[test]
+    fn a_position_is_sure_once_another_goes_with_it() {
+        let mut track = Track::default();
+        let mut seen = |x: f64, at: i64| track.believes([x, 0.0, 0.0], at).then_some(track.sure);
+        assert_eq!(seen(1e10, 0), Some(false));
+        assert_eq!(seen(1e10 + 900.0, 1000), Some(true));
+        assert_eq!(seen(5e10, 2000), None);
+        assert_eq!(seen(5e10, 3000), Some(true)); // The first one was wrong, or the player is elsewhere now.
+        assert_eq!(seen(5e10, 14_000), Some(false)); // Too long ago.
+        // The very first one wrong.
+        let mut track = Track::default();
+        let mut seen = |x: f64, at: i64| track.believes([x, 0.0, 0.0], at).then_some(track.sure);
+        assert_eq!((seen(9e10, 0), seen(1e10, 1000), seen(1e10, 2000)), (Some(false), None, Some(true)));
+    }
+
+    /// Counts in place of a capture, and says what it is told to.
+    #[derive(Default)]
+    struct Counted {
+        looks: usize,
+        opened: usize,
+        open: bool,
+    }
+    struct StandIn {
+        counted: Arc<Mutex<Counted>>,
+        reads: fn(usize) -> Option<f64>,
+    }
+    impl Looks for StandIn {
+        fn look(&mut self, game: Option<GameWindow>, track: &mut Track) -> Reading {
+            let mut c = self.counted.lock().unwrap();
+            if game.is_none() {
+                c.open = false;
+                return Reading::NotRead { why: Why::NotInFront };
+            }
+            c.looks += 1;
+            c.opened += usize::from(!c.open);
+            c.open = true;
+            let at_unix_ms = 1000 * c.looks as i64;
+            match (self.reads)(c.looks) {
+                None => Reading::NotRead { why: Why::NoLines },
+                Some(x) if track.believes([x, 0.0, 0.0], at_unix_ms) => Reading::Read { x, y: 0.0, z: 0.0, system: None, at_unix_ms, sure: track.sure },
+                Some(_) => Reading::NotRead { why: Why::Jump },
+            }
+        }
+        fn close(&mut self) {
+            self.counted.lock().unwrap().open = false;
+        }
+    }
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
+    struct Running {
+        reader: Reader,
+        counted: Arc<Mutex<Counted>>,
+        sent: Arc<Mutex<Vec<Reading>>>,
+        thread: std::thread::JoinHandle<()>,
+    }
+    impl Running {
+        /// (looks, captures opened, whether one is open)
+        fn counts(&self) -> (usize, usize, bool) {
+            let c = self.counted.lock().unwrap();
+            (c.looks, c.opened, c.open)
+        }
+    }
+    fn runs(need: Need, reads: fn(usize) -> Option<f64>, front: fn() -> bool) -> Running {
+        let wanted: Wanted = Arc::new((Mutex::new(Some(Asked { need, anew: false })), Condvar::new()));
+        let (counted, sent) = (Arc::<Mutex<Counted>>::default(), Arc::<Mutex<Vec<Reading>>>::default());
+        let (asked, eye, into) = (Arc::clone(&wanted), StandIn { counted: Arc::clone(&counted), reads }, Arc::clone(&sent));
+        let thread = std::thread::spawn(move || {
+            let game = || front().then_some(GameWindow { handle: 1, process: 0 });
+            run(&asked, eye, &game, &|r| into.lock().unwrap().push(r));
+        });
+        Running { reader: Reader(wanted), counted, sent, thread }
+    }
+    const fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn once_ends_by_itself_after_two_that_go_together() {
+        let r = runs(Need::Once, |_| Some(1e10), || true);
+        std::thread::sleep(ms(500));
+        assert_eq!((r.counts(), r.sent.lock().unwrap().len()), ((1, 1, true), 0)); // One alone is not told.
+        r.thread.join().unwrap();
+        assert!(matches!(r.sent.lock().unwrap()[..], [Reading::Read { sure: true, .. }]));
+        let c = r.counted.lock().unwrap();
+        assert_eq!((c.looks, c.opened, c.open), (2, 1, false));
+        assert!(!r.reader.goes_on(Need::Live)); // So the next need starts a new one.
+    }
+
+    #[test]
+    fn once_goes_on_until_it_is_sure() {
+        let r = runs(Need::Once, |nth| [None, Some(9e10), Some(1e10), Some(1e10)][nth - 1], || true);
+        r.thread.join().unwrap();
+        assert_eq!(r.counted.lock().unwrap().looks, 4);
+        let sent = r.sent.lock().unwrap();
+        assert_eq!(sent[..2], [Reading::NotRead { why: Why::NoLines }, Reading::NotRead { why: Why::Jump }]);
+        assert!(matches!(sent[2..], [Reading::Read { x: 1e10, sure: true, .. }]));
+    }
+
+    #[test]
+    fn slow_closes_the_capture_and_live_keeps_it() {
+        let r = runs(Need::Slow, |_| Some(1e10), || true);
+        std::thread::sleep(ms(1500));
+        assert_eq!(r.counts(), (1, 1, false));
+        assert!(r.reader.goes_on(Need::Live)); // Due already, so at once.
+        std::thread::sleep(ms(1500));
+        assert_eq!(r.counts(), (3, 2, true));
+        assert!(r.reader.goes_on(Need::Slow)); // Closed right away, not only at the next reading.
+        std::thread::sleep(ms(200));
+        assert_eq!(r.counts(), (3, 2, false));
+        drop(r.reader);
+        r.thread.join().unwrap();
+        assert_eq!(r.counted.lock().unwrap().looks, 3);
+    }
+
+    #[test]
+    fn nothing_is_captured_while_the_game_is_not_in_front() {
+        for need in [Need::Once, Need::Slow, Need::Live] {
+            let r = runs(need, |_| Some(1e10), || false);
+            std::thread::sleep(ms(300));
+            drop(r.reader);
+            r.thread.join().unwrap();
+            assert_eq!(r.counted.lock().unwrap().opened, 0);
+            assert_eq!(r.sent.lock().unwrap()[..], [Reading::NotRead { why: Why::NotInFront }]);
+        }
+    }
+
+    #[test]
+    fn the_pause_goes_by_the_pace() {
+        assert_eq!([0, 60, 200, 900].map(|t| pause(false, ms(t))), [1000, 1000, 1600, 3000].map(ms));
+        assert_eq!([0, 60, 900].map(|t| pause(true, ms(t))), [5000, 4940, 4100].map(ms));
+    }
+
+    /// What is on the screen at a second of the flight.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Screen {
+        Elsewhere,
+        Empty,
+        At(f64),
+    }
+    /// The reader on a clock of its own, so that a minute takes no time. Each look takes 50 ms.
+    struct Flight {
+        begun: Instant,
+        now: std::cell::Cell<Duration>,
+        shows: fn(f64) -> Screen,
+        /// What the page asks for, and when. None ends the flight.
+        asks: std::cell::RefCell<Vec<(u64, Option<Need>)>>,
+        /// (second, whether the capture had to be opened for it)
+        looks: Arc<Mutex<Vec<(f64, bool)>>>,
+        open: bool,
+        open_for: Arc<Mutex<Duration>>,
+    }
+    impl Flight {
+        fn goes_on(&self, long: Duration) {
+            self.now.set(self.now.get() + long);
+            if self.open {
+                *self.open_for.lock().unwrap() += long;
+            }
+        }
+    }
+    impl Looks for Flight {
+        fn look(&mut self, _: Option<GameWindow>, track: &mut Track) -> Reading {
+            let second = self.now.get().as_secs_f64();
+            let shows = (self.shows)(second);
+            if shows == Screen::Elsewhere {
+                self.open = false;
+                return Reading::NotRead { why: Why::NotInFront };
+            }
+            self.looks.lock().unwrap().push((second, !self.open));
+            self.open = true;
+            self.goes_on(ms(50));
+            let at_unix_ms = self.now.get().as_millis() as i64;
+            match shows {
+                Screen::At(x) if track.believes([x, 0.0, 0.0], at_unix_ms) => Reading::Read { x, y: 0.0, z: 0.0, system: None, at_unix_ms, sure: track.sure },
+                Screen::At(_) => Reading::NotRead { why: Why::Jump },
+                _ => Reading::NotRead { why: Why::NoLines },
+            }
+        }
+        fn close(&mut self) {
+            self.open = false;
+        }
+        fn now(&self) -> Instant {
+            self.begun + self.now.get()
+        }
+        fn wait<'a>(&self, _: &'a Wanted, mut wanted: MutexGuard<'a, Option<Asked>>, long: Duration) -> MutexGuard<'a, Option<Asked>> {
+            let mut asks = self.asks.borrow_mut();
+            let next = Duration::from_secs(asks[0].0).saturating_sub(self.now.get());
+            self.goes_on(long.min(next));
+            if next <= long {
+                *wanted = asks.remove(0).1.map(|need| Asked { need, anew: true });
+            }
+            wanted
+        }
+    }
+    struct Flown {
+        looks: Vec<f64>,
+        opened: usize,
+        open_for: f64,
+        sent: Vec<Reading>,
+    }
+    fn flies(need: Need, shows: fn(f64) -> Screen, asks: &[(u64, Option<Need>)]) -> Flown {
+        let (looks, open_for) = (Arc::<Mutex<Vec<(f64, bool)>>>::default(), Arc::<Mutex<Duration>>::default());
+        let sent = Mutex::new(Vec::new());
+        let sight = Flight {
+            begun: Instant::now(),
+            now: Default::default(),
+            shows,
+            asks: asks.to_vec().into(),
+            looks: Arc::clone(&looks),
+            open: false,
+            open_for: Arc::clone(&open_for),
+        };
+        let wanted: Wanted = Arc::new((Mutex::new(Some(Asked { need, anew: false })), Condvar::new()));
+        run(&wanted, sight, &|| None, &|r| sent.lock().unwrap().push(r));
+        let looks = looks.lock().unwrap();
+        let opened = looks.iter().filter(|(_, opened)| *opened).count();
+        let open_for = open_for.lock().unwrap().as_secs_f64();
+        Flown { looks: looks.iter().map(|(second, _)| *second).collect(), opened, open_for, sent: sent.into_inner().unwrap() }
+    }
+    const MINUTE: &[(u64, Option<Need>)] = &[(60, None)];
+    fn is_sure(reading: &Reading) -> bool {
+        matches!(reading, Reading::Read { sure: true, .. })
+    }
+
+    #[test]
+    fn a_minute_of_each_need() {
+        let counts = |need, shows| {
+            let f = flies(need, shows, MINUTE);
+            (f.looks.len(), f.opened)
+        };
+        let here = |_| Screen::At(1e10);
+        assert_eq!(counts(Need::Once, here), (2, 1));
+        assert_eq!(counts(Need::Slow, here), (12, 12));
+        assert_eq!(counts(Need::Live, here), (58, 1));
+        assert_eq!(counts(Need::Live, |_| Screen::Empty), (58, 1));
+        for need in [Need::Once, Need::Slow, Need::Live] {
+            let f = flies(need, |_| Screen::Elsewhere, MINUTE);
+            assert_eq!((f.looks.len(), f.sent.len()), (0, 60)); // Asked each second, never captured.
+        }
+    }
+
+    #[test]
+    fn once_without_the_lines_goes_slow_after_ten_seconds() {
+        let f = flies(Need::Once, |_| Screen::Empty, MINUTE);
+        let quick = f.looks.iter().filter(|s| **s < 10.0).count();
+        assert_eq!((f.looks.len(), quick, f.opened), (20, 10, 10)); // The eleventh comes before the ten seconds are over.
+        assert!(f.open_for < 11.1, "{}", f.open_for);
+        assert!(f.looks[10..].windows(2).all(|w| (w[1] - w[0] - 5.0).abs() < 0.01), "{:?}", f.looks);
+        assert_eq!(f.sent.len(), 20); // Each says why, so the page never calls the reader silent.
+    }
+
+    #[test]
+    fn lines_that_come_late_are_read_twice_in_a_row() {
+        let f = flies(Need::Once, |s| if s < 30.0 { Screen::Empty } else { Screen::At(1e10) }, MINUTE);
+        let [.., before, first, second] = f.looks[..] else { panic!() };
+        assert!(before < 30.0 && first < 35.0 && (second - first - 1.05).abs() < 0.01, "{:?}", f.looks);
+        assert!(f.sent.last().is_some_and(is_sure));
+        assert_eq!(f.opened, f.looks.iter().filter(|s| **s > 11.0).count()); // One for the first seconds, none for the last reading.
+    }
+
+    #[test]
+    fn one_position_after_ten_seconds_gets_one_quick_try_and_no_more() {
+        // Only one picture shows it, or each shows another.
+        for shows in [|s: f64| if (30.0..35.0).contains(&s) && s % 5.0 < 4.0 { Screen::At(1e10 * s) } else { Screen::Empty }, |s| Screen::At(1e10 * s)] {
+            let f = flies(Need::Once, shows, MINUTE);
+            assert!(!f.sent.iter().any(is_sure));
+            let late: Vec<f64> = f.looks.windows(2).filter(|w| w[0] > 11.0).map(|w| w[1] - w[0]).collect();
+            assert!(late.iter().any(|gap| *gap < 1.1), "{late:?}");
+            assert!(late.windows(2).all(|w| w[0] > 4.9 || w[1] > 4.9), "{late:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_first_position_after_ten_seconds_does_not_last() {
+        // The first one is wrong, then it reads right: sure with the third, though that comes only 5 s later.
+        let f = flies(Need::Once, |s| if s < 12.0 { Screen::Empty } else if s < 16.0 { Screen::At(9e10) } else { Screen::At(1e10) }, MINUTE);
+        assert!(matches!(f.sent.last(), Some(Reading::Read { x: 1e10, sure: true, .. })), "{:?}", f.sent);
+        assert!(f.looks.last().is_some_and(|s| *s < 23.0), "{:?}", f.looks);
+    }
+
+    #[test]
+    fn the_ten_seconds_begin_anew_and_count_only_while_the_game_can_be_read() {
+        // Asked again after 40 s, as when Places is opened again.
+        let f = flies(Need::Once, |_| Screen::Empty, &[(40, Some(Need::Once)), (60, None)]);
+        assert_eq!(f.looks.iter().filter(|s| (40.0..50.0).contains(*s)).count(), 10, "{:?}", f.looks);
+        // From live to once.
+        let f = flies(Need::Live, |_| Screen::Empty, &[(30, Some(Need::Once)), (60, None)]);
+        assert_eq!(f.looks.iter().filter(|s| (30.0..40.0).contains(*s)).count(), 10, "{:?}", f.looks);
+        // Half a minute in another window.
+        let f = flies(Need::Once, |s| if (5.0..35.0).contains(&s) { Screen::Elsewhere } else { Screen::Empty }, MINUTE);
+        assert_eq!(f.looks.iter().filter(|s| (35.0..40.0).contains(*s)).count(), 5, "{:?}", f.looks);
+        assert!(f.looks.iter().filter(|s| **s > 42.0).count() <= 4, "{:?}", f.looks);
     }
 }
 
@@ -667,7 +1087,7 @@ mod window_tests {
         static FRONT: AtomicBool = AtomicBool::new(true);
         let game = GameWindow { handle: window.window, process: 0 };
         let (sent, got) = mpsc::channel();
-        let reader = start(move || FRONT.load(Ordering::SeqCst).then_some(game), move |r| { let _ = sent.send((r, Instant::now())); }).unwrap();
+        let reader = start(Need::Live, move || FRONT.load(Ordering::SeqCst).then_some(game), move |r| { let _ = sent.send((r, Instant::now())); }).unwrap();
         // The first answer that `wanted` takes, of those that come after now. The answer under way can still be of the old scene.
         let until = |name: &str, wanted: &dyn Fn(&Reading) -> bool| {
             let begun = Instant::now();
@@ -732,7 +1152,7 @@ mod window_tests {
             let front = how == "reader";
             for _ in 0..6 {
                 let (sent, got) = mpsc::channel();
-                let reader = start(move || front.then_some(game), move |r| { let _ = sent.send(r); }).unwrap();
+                let reader = start(Need::Live, move || front.then_some(game), move |r| { let _ = sent.send(r); }).unwrap();
                 assert_eq!(got.recv_timeout(Duration::from_secs(10)), Ok(Reading::NotRead { why: if front { Why::NoLines } else { Why::NotInFront } }));
                 drop(reader);
                 std::thread::sleep(Duration::from_millis(1500));

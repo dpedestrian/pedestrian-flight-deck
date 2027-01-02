@@ -18,6 +18,10 @@ const SPOT_GROUND_MS = 60 * 1000;
 // Why a distance on turned ground is missing or may be wrong: `why` of wayBack in ground.js.
 const SPOT_WAY = { clock: 'PC clock changed', speed: 'Too long ago', updated: 'Game updated since' };
 const SPOT_MISS_MS = 10000; // So long without a position off the screen before the deck says it isn't read.
+const SPOT_SLOW_MISS_MS = 16000; // The same while a place is tracked, which reads every 5 s.
+// How often the screen is read (Need in screen_position.rs), the slowest first. Reading costs the game frames, so
+// mostly it isn't read at all.
+const SPOT_NEEDS = [null, 'slow', 'once', 'live'];
 const SPOT_SOURCES = { clipboard: 'from /showlocation', screen: 'read off the screen' };
 const SPOT_NOT_READ = {
   not_in_front: 'Waiting for the game window',
@@ -51,9 +55,12 @@ let spotRenaming = null; // The id of the place whose name is being changed.
 let spotOpen = null; // The id of the place whose details and buttons are shown.
 let spotScreen = null; // What the screen reader last said: 'read' or a key of SPOT_NOT_READ.
 let spotScreenAt = 0; // When it said so.
-let spotReadAt = null; // When it last gave a position. From its start until the first one: when it started.
-let spotReadOnce = false; // Whether it gave one since then.
-let spotPanel = false; // Whether the panel "Jump and scan" needs positions now (prospect.js).
+let spotReadAt = -Infinity; // When it last gave a position.
+let spotSince = 0; // When this window last began to wait for one.
+let spotNeed; // What the reader was last asked for, one of SPOT_NEEDS. At first not known: it may run from before the page was loaded.
+let spotWants = false; // Whether this window still waits for a sure position, since it was opened.
+let spotTracked = null; // The id of the place that is tracked. Not kept when the deck closes.
+let spotPanel = null; // What the panel "Jump and scan" needs now (prospect.js), one of SPOT_NEEDS.
 let spotScreenReady = false; // Whether this build can read the screen.
 let spotOfferTimer;
 
@@ -152,7 +159,7 @@ function deleteSpot(id) {
   const spot = spots[at];
   if (!saveSpots(spots.filter((s) => s.id !== id))) return;
   spotUndo = { spot, at };
-  drawSpots();
+  if (spotTracked === id) trackSpot(null); else drawSpots();
   $('places-undo').querySelector('button').focus();
 }
 function undoDelete() {
@@ -228,14 +235,16 @@ function drawLastSpot() {
 /** What changes by itself: the screen reader's state, ages and distances, without a new list. */
 function drawSpotTimes() {
   const status = $('places-screen');
+  const again = spotTracked !== null || spotNeed === 'live', long = spotTracked !== null && spotNeed !== 'live' ? SPOT_SLOW_MISS_MS : SPOT_MISS_MS;
   // A miss now and then says nothing: the last location stays, with its age.
-  const missed = Date.now() - spotReadAt > SPOT_MISS_MS;
+  const missed = Date.now() - Math.max(spotReadAt, spotSince) > long;
   const waits = spotScreen === 'not_in_front' || spotScreen === 'no_recognition';
-  const live = spotReadOnce && !missed && !waits;
-  setText(status, live ? 'Reading live'
-    : missed && Date.now() - spotScreenAt > SPOT_MISS_MS ? 'Not read: the reader is silent'
+  const done = !again && !spotWants; // Read once, which is enough.
+  const live = again && spotReadAt >= spotSince && !missed && !waits;
+  setText(status, done ? `Read ${spotAgo(spotReadAt)}` : live ? 'Reading live'
+    : missed && Date.now() - spotScreenAt > long ? 'Not read: the reader is silent'
       : (missed || waits) && SPOT_NOT_READ[spotScreen] || 'Starting to read the screen…');
-  setData(status, 'state', live ? 'read' : '');
+  setData(status, 'state', done || live ? 'read' : '');
   if (lastSpot) setText($('places-last-time'), spotAgo(lastSpot.at));
   for (const item of $('places-list').querySelectorAll('li[data-id]')) {
     const spot = spots.find((s) => s.id === item.dataset.id);
@@ -261,6 +270,12 @@ function drawSpotList() {
     far.className = 'distance';
     element('b', far).className = 'far';
     element('span', far).className = 'why';
+    if (settings.screenPosition && spotScreenReady) {
+      const track = spotButton(item, 'Track', `track ${spot.id}`, () => trackSpot(spotTracked === spot.id ? null : spot.id), `Track ${spot.name}`);
+      track.className = 'follow';
+      track.title = 'Distance every 5 s while Places is open';
+      track.setAttribute('aria-pressed', spotTracked === spot.id);
+    }
     const open = spotOpen === spot.id;
     const more = spotButton(item, '⋯', `more ${spot.id}`, () => {
       spotOpen = open ? null : spot.id;
@@ -318,25 +333,39 @@ function drawSpotRename(parent, spot) {
 
 // ---- The two readers ----
 
+/** What this window needs of the screen reader. */
+const spotsNeed = () => (!$('places-dialog').open ? null : spotTracked ? 'slow' : spotWants ? 'once' : null);
 /** Turns each reader on or off, as the settings say and as somebody needs it. */
 function runSpotReaders() {
   invoke('watch_showlocation', { on: settings.showlocation }).catch((error) => {
     toast('spot', `Can't watch for /showlocation: ${error}`, 'danger', 15000);
   });
-  const read = settings.screenPosition && spotScreenReady && ($('places-dialog').open || spotPanel) && !document.hidden;
-  if (!read) spotScreen = spotReadAt = null;
-  else if (spotReadAt === null) {
-    spotReadAt = spotScreenAt = Date.now();
-    spotReadOnce = false;
+  const may = settings.screenPosition && spotScreenReady && !document.hidden;
+  const need = may ? SPOT_NEEDS[Math.max(SPOT_NEEDS.indexOf(spotsNeed()), SPOT_NEEDS.indexOf(spotPanel))] : null;
+  if (need !== spotNeed) {
+    if (!spotNeed && Date.now() - spotReadAt > 1000) waitForSpot(); // One that was read just now still counts.
+    spotNeed = need;
+    invoke('read_screen_position', { need }).catch((error) => {
+      spotNeed = undefined; // So that it is asked for again.
+      toast('spot', `Can't read the screen: ${error}`, 'danger', 15000);
+    });
   }
-  invoke('read_screen_position', { on: read }).catch((error) => {
-    toast('spot', `Can't read the screen: ${error}`, 'danger', 15000);
-  });
   drawSpots();
 }
-/** The panel needs positions, or no longer does. One reader serves it and this window. */
-function spotsForPanel(on) {
-  spotPanel = on;
+/** From now on a position may take its time, and what the reader said before doesn't count. */
+function waitForSpot() {
+  spotScreen = null;
+  spotSince = spotScreenAt = Date.now();
+}
+/** The panel needs positions this often, or none. One reader serves it and this window: the one who needs more wins. */
+function spotsForPanel(need) {
+  spotPanel = need;
+  runSpotReaders();
+}
+/** Tracks this place instead of the one before, or none. */
+function trackSpot(id) {
+  spotTracked = id;
+  waitForSpot();
   runSpotReaders();
 }
 listen('showlocation', ({ payload }) => {
@@ -345,27 +374,39 @@ listen('showlocation', ({ payload }) => {
   if (!$('places-dialog').open) toast('spot', 'Location received');
 });
 listen('screen-position', ({ payload }) => {
+  // The reader ends by itself after the one that was asked for. Who still needs one after this asks anew.
+  const ended = payload.state === 'read' && payload.sure && spotNeed === 'once';
+  if (ended) spotNeed = undefined; // Another one may have been started since, so the backend is told in any case.
+  takeScreen(payload);
+  prospect.seen(payload);
+  if (ended) runSpotReaders();
+});
+function takeScreen(payload) {
   if (!settings.screenPosition || !$('places-dialog').open) return;
   spotScreen = payload.state === 'read' ? 'read' : payload.why;
   spotScreenAt = Date.now();
   if (payload.state === 'read') {
     spotReadAt = spotScreenAt;
-    spotReadOnce = true;
+    if (payload.sure) spotWants = false;
     takeSpot('screen', payload);
     return;
   }
-  if (spotScreen === 'not_in_front') spotReadAt = spotScreenAt; // Nothing was missed.
+  if (spotScreen === 'not_in_front') spotSince = spotScreenAt; // Nothing was missed.
   drawSpotTimes();
-});
+}
 
 $('places').append(icon('place'));
 $('places').addEventListener('click', () => {
   $('places-dialog').showModal();
   askWiki(true); // The planets and moons, for places on the ground. Only with the wiki lookup on.
+  spotWants = true;
+  waitForSpot();
+  if (spotNeed === 'once') spotNeed = undefined; // Asked anew for the panel's too: after a while without luck it tries less often.
   runSpotReaders();
 });
 $('places-dialog').addEventListener('close', () => {
   spotUndo = spotRenaming = null;
+  spotWants = false;
   runSpotReaders();
 });
 // Also with the window closed: a hidden page may not be told that it was.

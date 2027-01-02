@@ -552,7 +552,7 @@ mod window_tests {
         let alone = measure("the window itself", 8);
         let signature = start(None, move || Some(game), |_| {}).unwrap();
         let one = measure("with the signature reader", 8);
-        let position = crate::screen_position::start(move || Some(game), |_| {}).unwrap();
+        let position = crate::screen_position::start(crate::screen_position::Need::Live, move || Some(game), |_| {}).unwrap();
         let both = measure("with both readers", 8);
         drop(signature);
         let other = measure("with the position reader alone", 8);

@@ -11,6 +11,7 @@
  *  `system` does not settle which. A spaceport is listed under its city (see facilitiesOf). */
 function listedPlace(place, listed, system = null) {
   if (!place) return null;
+  system = place.system?.toLowerCase() ?? system; // As the player chose it.
   const city = /Spaceport$/.test(place.name) ? (place.where ?? '').split(',')[0] : '';
   for (const name of [place.name, city].filter(Boolean)) {
     let found = listed.filter((p) => plainName(p.name) === plainName(name) && [p.x, p.y, p.z].every(Number.isFinite));

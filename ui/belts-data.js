@@ -17,8 +17,8 @@ const OTHER_BELTS = [
   { id: 'halo-rest', system: 'Stanton', name: 'Aaron Halo, other bands', marker: null, note: 'Surveyed by Cornerstone (cstone.space)' },
   { id: 'glaciem', system: 'Nyx', name: 'Glaciem Ring', marker: 'Levski or a Glaciem transit point', note: 'About 15.0 million km from the star. Edges not known.', source: BELT_WIKI },
   { id: 'keeger', system: 'Nyx', name: 'Keeger Belt', marker: "a People's Service Station", note: 'About 48.0 million km from the star. Edges not known.', source: BELT_WIKI },
-  { id: 'akiro', system: 'Pyro', name: 'Akiro Cluster', marker: 'Akiro Cluster itself', note: 'Position not known', source: BELT_WIKI },
-  { id: 'pyro-belts', system: 'Pyro', name: 'Pyro asteroid belts', marker: null, note: 'Position not known. Named in mining lists only.' },
+  { id: 'akiro', system: 'Pyro', name: 'Akiro Cluster', marker: 'Akiro Cluster itself', note: 'Listed as a quantum destination, without a position. Not checked in the game.', source: BELT_WIKI },
+  { id: 'pyro-belts', system: 'Pyro', name: 'Pyro asteroid clusters', marker: 'one of the clusters', note: 'No ring is known in Pyro, only clusters about 60 km wide, listed as quantum destinations. Not checked in the game.', source: BELT_WIKI },
 ];
 
 // Used until the deck has learnt the ship's own drive from a jump (learnDrive in belts.js). An example, not a real

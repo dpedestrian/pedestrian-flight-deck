@@ -9,7 +9,8 @@
 // places below were named that way, from the author's own logs (June to December 2026), or by the
 // author's mobiGlas, which names the pickups. The deck adds
 // the ones it comes across, and looks for the rest on the Star Citizen Wiki's list if that lookup is
-// on. A place it cannot name is shown as not known, never guessed.
+// on. Some pickups have only a position inside their station. Those are named by the kind of contract.
+// A place it cannot name is shown as not known, never guessed.
 
 /** Two stations in Pyro that the log gives one and the same position: it alone does not tell which. */
 const SAME_GATEWAYS = ['Nyx Gateway', 'Stanton Gateway'];
@@ -27,6 +28,8 @@ const KNOWN_PLACES = [
   [5296874, -872491, 5280604, 'August Dunlow Spaceport', 'Orison, Crusader'],
   [3996779, 1989649, -2796441, 'CRU-L5 Beautiful Glen Station', ''],
   [-771961, -321347, -359509, 'Baijini Point', 'ArcCorp'],
+  [-772944, -324429, -362669, 'Baijini Point', 'ArcCorp'], // Pickups of contracts to another system.
+  [4287404, -602530, -301922, 'ARC-L2 Lively Pathway Station', ''],
   [561471, 545853, 808832, 'Port Tressler', 'microTech'],
   [520264, 435189, 736191, 'NB Int. Spaceport', 'New Babbage, microTech'],
   [-423347, -141169, -895145, 'Greycat Stanton IV Production Complex-A', 'microTech'],
@@ -41,9 +44,20 @@ const KNOWN_PLACES = [
   [10905194, 4250545, 1357701, 'Starlight Service Station at the L1 Lagrange of Pyro III', ''],
   [-9820982, 7015084, 18513515, 'Rat\'s Nest at the L5 Lagrange of Pyro V', ''],
   [-14499257, -19323565, 2735552, 'Endgame at the L3 Lagrange of Pyro VI', ''],
+  [-21100600, -9275477, -9518769, 'Rod\'s Fuel \'N Supplies at the L4 Lagrange of Pyro V', ''],
 ].map(([x, y, z, name, where]) => ({ x, y, z, name, where }));
+/** The pickup of a kind of contract (its definition), as the author's mobiGlas or a position in the log named it. All
+ *  contracts of one kind pick up at the same place. */
+const KNOWN_PICKUPS = {
+  'c4de1ea8-9853-4caf-9e49-a6f35e0a6c72': 'Baijini Point',
+  '416b5ed7-5e08-47e4-afa7-da00eef0a5fe': 'Baijini Point',
+  'd437b432-f18b-4cd8-b932-c9e3e72b1d34': 'Port Tressler',
+};
 /** Two positions this close are one place: a spaceport's elevators are a few hundred metres apart. */
 const SAME_PLACE_M = 2000;
+/** A station can have a second position: Baijini Point's are 4.5 km apart. No two stations known are this
+ *  close to each other, so a position this near to one is likely that one. */
+const BESIDE_PLACE_M = 10_000;
 
 const goodPosition = (p) => ['x', 'y', 'z'].every((axis) => Number.isFinite(p?.[axis]))
   && Math.hypot(p.x, p.y, p.z) > SAME_PLACE_M; // The game marks some places as 0, 0, 0.
@@ -59,13 +73,22 @@ function placeAt(p, learned = []) {
   return best?.known ?? null;
 }
 
+/** The known station a little beside a position, as shown, or null if there is none or more than one. */
+function besideKnown(p, learned = []) {
+  if (!goodPosition(p)) return null;
+  const near = [...KNOWN_PLACES, ...learned].filter((known) => !known.near && !isEither(known)
+    && Math.hypot(known.x - p.x, known.y - p.y, known.z - p.z) <= BESIDE_PLACE_M);
+  return near.length > 0 && near.every((known) => known.name === near[0].name) ? { ...shownPlace(near[0]), likely: true } : null;
+}
+
 /**
  * The place on the wiki's list at a position from the log, as shown, or null if none or several fit.
- * The log counts from the planet, moon or Lagrange point a place belongs to: `local` and z on the wiki's
- * list. On microTech the two are half a turn apart, on the other bodies checked not at all. In case
+ * The log counts from the planet, moon or Lagrange point a place belongs to, which is `local` on the wiki's
+ * list. Its height too: ArcCorp's Lagrange points are not at height 0. On microTech the two are half a turn apart, on the other bodies checked not at all. In case
  * another body has another angle, a place fits if its height and its distance from the axis do.
  * `likely`: no place fits exactly, as every other kind does, but one city is close by. The wiki has one
- * position for a city, and the game's are its spaceport's, 7 to 18 km away for the three known ones.
+ * position for a city, and the game's are its spaceport's, 7 to 18 km away for the three known ones. Or
+ * one station with cargo is a little beside it: see BESIDE_PLACE_M.
  */
 const SAME_HEIGHT_M = 0.51; // game_log.rs rounds to whole metres.
 const SAME_AXIS_M = 2;
@@ -74,12 +97,15 @@ function listedAt(p, listed) {
   if (!goodPosition(p) || Math.abs(p.z) < 1) return null;
   const axis = Math.hypot(p.x, p.y);
   const shown = ({ name, system }, likely) => ({ name, where: system[0].toUpperCase() + system.slice(1), near: false, either: false, likely });
-  const exact = listed.filter((place) => Math.abs(place.z - p.z) <= SAME_HEIGHT_M
-    && (!place.local || Math.abs(Math.hypot(...place.local) - axis) <= SAME_AXIS_M));
+  const height = (place) => place.local?.[2] ?? place.z;
+  const exact = listed.filter((place) => Math.abs(height(place) - p.z) <= SAME_HEIGHT_M
+    && (!place.local || Math.abs(Math.hypot(place.local[0], place.local[1]) - axis) <= SAME_AXIS_M));
   if (exact.length > 0) return exact.length === 1 ? shown(exact[0], false) : null;
-  const cities = listed.filter((place) => place.city && place.local
-    && [1, -1].some((turn) => Math.hypot(place.local[0] - turn * p.x, place.local[1] - turn * p.y, place.z - p.z) <= IN_CITY_M));
-  return cities.length === 1 ? shown(cities[0], true) : null;
+  const within = (place, metres) => place.local
+    && [1, -1].some((turn) => Math.hypot(place.local[0] - turn * p.x, place.local[1] - turn * p.y, height(place) - p.z) <= metres);
+  const cities = listed.filter((place) => place.city && within(place, IN_CITY_M));
+  const beside = cities.length > 0 ? cities : listed.filter((place) => takesCargo(place) && within(place, BESIDE_PLACE_M));
+  return beside.length === 1 ? shown(beside[0], true) : null;
 }
 
 /** "Checkmate at the L4 Lagrange of Pyro II" is Checkmate, at Pyro II L4. */
@@ -90,10 +116,36 @@ function splitPlace(text, where = '') {
   if (above) return { name: above[1], where: `above ${above[2]}` };
   return { name: text, where: where || (KNOWN_PLACES.find((k) => k.name === text)?.where ?? '') };
 }
+/** "Pyro" for "Pyro System", else null. For contracts from one star system to another the log often names only
+ *  the system they go to, where the mobiGlas names the station. */
+const systemOnly = (text) => /^(\S+) System$/.exec(text ?? '')?.[1] ?? null;
+/** A direct contract has one pickup and one drop-off station, for all its goods. */
+const isDirect = (c) => /\bDirect\b/.test(c.title ?? '');
 const isEither = (known) => known?.name === SAME_GATEWAYS.join(' or ');
 /** A known or learned place, as shown. `near`: only known from where the player was. `either`: one of
  *  the two gateways, not known which. */
 const shownPlace = (known) => (known ? { ...splitPlace(known.name, known.where), near: Boolean(known.near), either: isEither(known), likely: false } : null);
+
+/** A place by its name alone, as shown: one of KNOWN_PLACES, or one the wiki lists once, or just the name. */
+function placeNamed(text, listed) {
+  const { name, where } = splitPlace(text);
+  const same = (other) => plainName(other) === plainName(name);
+  const known = KNOWN_PLACES.map((k) => splitPlace(k.name, k.where)).find((k) => same(k.name));
+  const found = listed.filter((p) => same(p.name));
+  const system = found.length === 1 ? found[0].system : '';
+  return { ...(known ?? { name, where: where || (system && system[0].toUpperCase() + system.slice(1)) }), near: false, either: false, likely: false };
+}
+/**
+ * The pickup that the kind of contract tells, as shown, or null. `byWiki`: the one name the wiki has for
+ * it, if any. That only counts for a contract with one pickup, and not if it delivers there.
+ */
+function pickupByKind(c, pickups, drops, listed, byWiki) {
+  const own = Object.hasOwn(KNOWN_PICKUPS, c.definition ?? '') ? KNOWN_PICKUPS[c.definition] : null;
+  if (own) return placeNamed(own, listed);
+  if (typeof byWiki !== 'string' || !byWiki || systemOnly(byWiki) || !(isDirect(c) || pickups.length === 1)) return null;
+  const place = placeNamed(byWiki, listed);
+  return drops.some((s) => s.place && plainName(s.place.name) === plainName(place.name)) ? null : { ...place, likely: true, byWiki: true };
+}
 
 /**
  * Which of the two gateways each station number (`zone`) is: Map of zone to { name, likely }. A number is
@@ -111,7 +163,7 @@ function gatewayNames(contracts) {
       const at = c.places?.[s.key];
       if (!Number.isFinite(at?.zone) || !isEither(placeAt(at))) continue;
       zones.add(at.zone);
-      if (SAME_GATEWAYS.includes(s.place?.name)) sure.set(at.zone, s.place.name);
+      if (!s.place?.chosen && SAME_GATEWAYS.includes(s.place?.name)) sure.set(at.zone, s.place.name); // The player can be wrong.
     }
   }
   const names = new Map();
@@ -127,16 +179,18 @@ function gatewayNames(contracts) {
 /**
  * A contract's cargo stops and its other objectives, each in the order the game gave them:
  * { pickups: [stop], drops: [stop], others: [{ key, text, state }] }, a stop being
- * { key, textKey, state, place: { name, where, near } or null, load: parseDelivery's or null }.
+ * { key, textKey, state, place: { name, where, near } or null, system, load: parseDelivery's or null }.
+ * `system`: the star system, if that is all the game named. A place the player chose (c.cargo.places, by the
+ * stop's id) is `chosen`, and counts until the game tells for sure.
  * The game announces few pickups and only some drop-offs, but marks them all; the telemetry tells of a
  * drop-off without its id (`told:` keys). A told one and a marked one are the same if they are at the
  * same place, or if there is only one left of each. `listed`: the wiki's places, or none.
- * `gateways`: what gatewayNames found.
+ * `gateways`: what gatewayNames found. `byWiki`: the pickup the wiki names for this kind of contract.
  */
-function contractStops(c, learned = [], listed = [], gateways = new Map()) {
+function contractStops(c, learned = [], listed = [], gateways = new Map(), byWiki = null) {
   const named = (position) => {
     const known = placeAt(position, learned);
-    return ((!known || known.near) && listedAt(position, listed)) || shownPlace(known);
+    return ((!known || known.near) && listedAt(position, listed)) || shownPlace(known) || besideKnown(position, learned);
   };
   const places = c.places ?? {};
   const keys = [...new Set([...Object.entries(c.objectives).sort(([, a], [, b]) => a.first - b.first).map(([key]) => key), ...Object.keys(places)])];
@@ -147,8 +201,8 @@ function contractStops(c, learned = [], listed = [], gateways = new Map()) {
   for (const key of keys) {
     const o = c.objectives[key];
     const load = parseDelivery(o?.text);
-    const stop = { key, textKey: key, state: o?.state ?? 'active', place: named(places[key]), load };
-    if (load) stop.place = splitPlace(load.to);
+    const stop = { key, textKey: key, state: o?.state ?? 'active', place: named(places[key]), system: systemOnly(load?.to), load };
+    if (load && !stop.system) stop.place = splitPlace(load.to);
     if (key.startsWith('pickup_')) pickups.push(stop);
     else if (load && key.startsWith('told:')) told.push(stop);
     else if (load || key.startsWith('dropoff_')) drops.push(stop);
@@ -156,13 +210,26 @@ function contractStops(c, learned = [], listed = [], gateways = new Map()) {
   }
   const bare = drops.filter((d) => !d.load && d.state === 'active');
   for (const t of told) {
-    const same = bare.filter((d) => !d.load && d.place && (plainName(d.place.name) === plainName(t.place.name) || (d.place.either && SAME_GATEWAYS.includes(t.place.name))));
+    const same = bare.filter((d) => !d.load && d.place && t.place && (plainName(d.place.name) === plainName(t.place.name) || (d.place.either && SAME_GATEWAYS.includes(t.place.name))));
     // Several goods can go to one station: then it does not matter which marker is whose.
     const onePlace = same.length > 0 && same.every((d) => !d.place.either && plainName(d.place.name) === plainName(same[0].place.name));
-    const last = told.length === 1 && bare.length === 1 && !bare[0].place && drops.every((d) => d === bare[0] || d.load);
+    const last = told.length === 1 && bare.length === 1 && (!bare[0].place || t.system) && drops.every((d) => d === bare[0] || d.load);
     const match = same.length === 1 || onePlace ? same[0] : last ? bare[0] : null;
-    if (match) Object.assign(match, { textKey: t.key, state: t.state, place: t.place, load: t.load });
+    if (match) Object.assign(match, { textKey: t.key, state: t.state, place: t.place ?? match.place, system: t.system, load: t.load });
     else drops.push(t);
+  }
+  const chosen = c.cargo?.places ?? {};
+  for (const s of [...pickups, ...drops]) {
+    const own = chosen[s.key] ?? chosen[s.textKey];
+    if (typeof own?.name !== 'string' || (s.place && !s.place.near && !s.place.likely && !s.place.either)) continue;
+    s.place = { ...splitPlace(own.name, own.where ?? ''), system: own.system ?? null, near: false, either: false, likely: false, chosen: true };
+  }
+  // The log marks only the first drop-off of such a contract. The others are at the same station.
+  if (isDirect(c)) {
+    const known = drops.filter((s) => s.place);
+    if (known.length > 0 && known.every((s) => s.place.name === known[0].place.name)) {
+      for (const s of drops) if (!s.place) s.place = { ...known[0].place };
+    }
   }
   // No contract picks up where it delivers: if the game named one of the two gateways, the other stop
   // at their position is the other one.
@@ -170,11 +237,17 @@ function contractStops(c, learned = [], listed = [], gateways = new Map()) {
   const names = [...new Set(atGateways.filter((s) => !s.place.either).map((s) => s.place.name))];
   if (names.length === 1 && SAME_GATEWAYS.includes(names[0])) {
     const name = SAME_GATEWAYS.find((g) => g !== names[0]);
-    for (const s of atGateways) if (s.place.either) s.place = { name, where: 'Pyro', near: false, either: false, likely: false };
+    const likely = atGateways.some((s) => s.place.chosen);
+    for (const s of atGateways) if (s.place.either) s.place = { name, where: 'Pyro', near: false, either: false, likely };
   }
   for (const s of atGateways) {
     const found = s.place.either && gateways.get(places[s.key].zone);
     if (found) s.place = { ...found, where: 'Pyro', near: false, either: false };
+  }
+  if (pickups.some((s) => !s.place)) {
+    const place = pickupByKind(c, pickups, drops, listed, byWiki);
+    // Not against the log: a position that fits no known place is another place.
+    for (const s of pickups) if (place && !s.place && !goodPosition(places[s.key])) s.place = { ...place };
   }
   return { pickups, drops, others };
 }
@@ -217,7 +290,30 @@ function placesText(stops, many, none) {
   if (names.length + (unnamed ? 1 : 0) > 2) return `${stops.length} ${many}`;
   return unnamed ? `${names[0]} + ${none}` : names.join(' + ');
 }
+/** For stops without a place: "Place not known", or "Place in Pyro not known" if the game named the system. */
+function unknownPlace(stops) {
+  const systems = [...new Set(stops.filter((s) => !s.place).map((s) => s.system ?? null))];
+  return systems.length === 1 && systems[0] ? `Place in ${systems[0]} not known` : 'Place not known';
+}
+/** The places to choose from for a stop, by star system: { Pyro: [{ name, where }], … }. `listed`: the wiki's, or none. */
+function placesToChoose(listed, system = null) {
+  const found = new Map();
+  const add = (name, where, its) => {
+    const key = `${its} ${plainName(name)}`;
+    if ((!system || its === system) && !found.has(key)) found.set(key, { name, where, system: its });
+  };
+  const capital = (text) => text[0].toUpperCase() + text.slice(1);
+  for (const known of KNOWN_PLACES) {
+    // All the known ones are in these two systems.
+    const its = /Pyro/.test(`${known.name} ${known.where}`) ? 'Pyro' : 'Stanton';
+    for (const text of isEither(known) ? SAME_GATEWAYS : [known.name]) add(splitPlace(text).name, splitPlace(text, known.where).where, its);
+  }
+  for (const p of listed) if (takesCargo(p)) add(p.name, capital(p.system), capital(p.system));
+  const groups = {};
+  for (const p of [...found.values()].sort((a, b) => a.system.localeCompare(b.system) || a.name.localeCompare(b.name))) (groups[p.system] ??= []).push(p);
+  return groups;
+}
 
 if (typeof module !== 'undefined') {
-  module.exports = { KNOWN_PLACES, placeAt, listedAt, gatewayNames, takesCargo, splitPlace, plainName, contractStops, facilitiesOf, reputationText, placesText };
+  module.exports = { KNOWN_PLACES, KNOWN_PICKUPS, placeAt, listedAt, gatewayNames, takesCargo, splitPlace, plainName, contractStops, facilitiesOf, reputationText, placesText, systemOnly, unknownPlace, placesToChoose };
 }

@@ -139,6 +139,7 @@ pub struct Ship {
     pub kind: Option<&'static str>,
     /// "Landed", "Space", "Low altitude" or "Atmosphere", from our own limits above.
     pub phase: Option<&'static str>,
+    /// Only near a planet or moon: elsewhere the game goes on sending the last one.
     pub heading: Option<f32>,
     /// In kg/m³.
     pub air_density: Option<f32>,
@@ -487,7 +488,8 @@ fn ship(vehicle: &VehicleState) -> Ship {
         class_name: Some(vehicle.class_name.clone()).filter(|c| !c.is_empty()),
         manufacturer: Some(vehicle.manufacturer.clone()).filter(|m| !m.is_empty()),
         phase: instruments.map(|i| phase(landed, i)),
-        heading: instruments.map(|i| i.heading),
+        // Seen on a moon: a vertical speed without an altitude. In open space there is neither.
+        heading: instruments.filter(|i| i.altitude.is_some() || i.vertical_speed_indicator != 0.0).map(|i| i.heading),
         air_density: instruments.map(|i| i.atmospheric_density),
         vtol: state.and_then(|s| s.vtol.map(|_| s.vtol())).and_then(|v| deployment(v, SWITCHED)),
         transformation: state
@@ -913,6 +915,20 @@ mod tests {
         assert_eq!(ship.radar_altitude_m, None);
         assert_eq!(ship.gear, Some("Up"));
         assert_eq!(ship.master_mode, Some("NAV"));
+    }
+
+    #[test]
+    fn heading_in_open_space_is_none() {
+        let heading = |altitude, climb| {
+            let mut flight = frame(Scene::Flight, 0.0);
+            let state = flight.vehicle.as_mut().unwrap().state.as_mut().unwrap();
+            let instruments = state.flight.as_mut().unwrap().instruments.as_mut().unwrap();
+            (instruments.altitude, instruments.vertical_speed_indicator, instruments.heading) = (altitude, climb, 90.0);
+            DashboardFrame::new(&flight, "MOCK").ship.unwrap().heading
+        };
+        assert_eq!(heading(None, 0.0), None);
+        assert_eq!(heading(Some(350.0), 0.0), Some(90.0));
+        assert_eq!(heading(None, -0.2), Some(90.0));
     }
 
     #[test]

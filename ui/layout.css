@@ -65,8 +65,8 @@ body[data-away~="mission"] #mission, body[data-away~="stats"] #stats, body[data-
 .shared > .panel > h2:not(:has(> span:not(:empty))) { position: absolute; }
 
 /* A place that shows all its panels: rows, with panels beside each other where the width is enough (rowsOf in layout.js). */
-.open { position: relative; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; flex: 0 0 var(--room, auto); }
-.open.grow, .open.fill { flex: var(--share, 1) 1 var(--room, auto); min-height: 0; }
+:where(.column) > .open { position: relative; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; flex: 0 0 var(--room, auto); }
+:where(.column) > .open.grow, :where(.column) > .open.fill { flex: var(--share, 1) 1 var(--room, auto); min-height: 0; }
 .open-row { display: grid; gap: 0.75rem; min-height: 0; }
 .column .open-row > .panel { position: relative; min-width: 0; min-height: 0; }
 /* Beside another panel the longer assist names take the width that the shorter ones leave. */
@@ -90,14 +90,15 @@ body[data-away~="mission"] #mission, body[data-away~="stats"] #stats, body[data-
 @media (max-width: 900px) { [data-fight="on"] .panel > #banner[data-spot=""] { left: 45%; max-width: 57%; } }
 
 /* More than the column has room for, as the player chose it: it scrolls, and every panel keeps the height it needs.
-   The button at its end stays in sight and names what doesn't. It stands for the scrollbar, which would make panels narrower. */
+   The button at its end stays in sight and names what doesn't. It stands for the scrollbar, which would make panels narrower.
+   Only what stands in a column: the contract list has a .more, a .foot and an .open of its own. */
 .column.scrolls { min-height: 0; overflow: hidden auto; scrollbar-width: none; }
 .column.scrolls > :is(.panel, .shared, .open) { flex: 0 0 var(--need, var(--room, auto)) !important; min-height: min-content !important; }
 .column.scrolls > :is(.module, .shrink) { min-height: 0 !important; }
-.more { position: sticky; z-index: 4; bottom: 0; flex: none; min-height: max(2.3rem, 36px); padding: 0.2rem 0.8rem; border: 1px solid var(--accent); background: var(--surface); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 -0.4rem 0.8rem rgb(var(--deeper) / 0.7); }
-.more[data-lit]:not([data-lit=""]) { border-color: var(--warning); color: var(--warning); }
-.more:is([data-lit="danger"], [data-lit="critical"]) { border-color: var(--danger); color: var(--danger); }
-.more[data-lit]:not([data-lit=""])::before { content: "! "; }
+:where(.column) > .more { position: sticky; z-index: 4; bottom: 0; flex: none; min-height: max(2.3rem, 36px); padding: 0.2rem 0.8rem; border: 1px solid var(--accent); background: var(--surface); color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 -0.4rem 0.8rem rgb(var(--deeper) / 0.7); }
+:where(.column) > .more[data-lit]:not([data-lit=""]) { border-color: var(--warning); color: var(--warning); }
+:where(.column) > .more:is([data-lit="danger"], [data-lit="critical"]) { border-color: var(--danger); color: var(--danger); }
+:where(.column) > .more[data-lit]:not([data-lit=""])::before { content: "! "; }
 .hang { position: sticky; z-index: 5; top: 0; flex: none; height: 0; margin-bottom: -0.75rem; }
 /* It lies over what scrolls, so more alerts than one line holds take a second one, and none is cut. */
 #banner[data-spot="hang"] { width: max-content; max-width: calc(100% - 1rem); flex-wrap: wrap; justify-content: center; }
@@ -220,15 +221,15 @@ main[data-columns] .column > .panel:has(> .handles) { position: relative; }
 body.arranging .shared-head { visibility: hidden; }
 /* Over tabs: the choice, then a handle where each tab is, then the panel in front. */
 .handles.tabbed { flex-direction: column; gap: 0.25rem; background: rgb(var(--deep) / 0.62); }
-.choice { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
-.choice button { min-height: max(2.4rem, 36px); padding: 0.2rem 0.7rem; }
-.choice button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.choice:where([role="group"]) { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.choice:where([role="group"]) button { min-height: max(2.4rem, 36px); padding: 0.2rem 0.7rem; }
+.choice:where([role="group"]) button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 /* Tabs that the deck made: chosen, but not by the player. */
-.choice button.by-deck { outline: 2px dashed var(--warning); outline-offset: -4px; background: rgb(var(--deep) / 0.9); color: var(--warning); }
+.choice:where([role="group"]) button.by-deck { outline: 2px dashed var(--warning); outline-offset: -4px; background: rgb(var(--deep) / 0.9); color: var(--warning); }
 /* The end of a column: too full, and what helps; then what can be added. */
-.foot { position: sticky; z-index: 4; bottom: 0; flex: none; display: flex; gap: 0.35rem; background: rgb(var(--deep) / 0.95); border-radius: 0.6rem; }
-.foot > .adder { flex: 1 0 auto; }
-.foot > .full-note { flex: 0 1 auto; }
+:where(.column) > .foot { position: sticky; z-index: 4; bottom: 0; flex: none; display: flex; gap: 0.35rem; background: rgb(var(--deep) / 0.95); border-radius: 0.6rem; }
+:where(.column) > .foot > .adder { flex: 1 0 auto; }
+:where(.column) > .foot > .full-note { flex: 0 1 auto; }
 .vacant > .foot { flex: 1; }
 .vacant > .foot > .adder { flex: 1; }
 .full-note { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.2rem 0.2rem 0.2rem 0.6rem; min-height: max(2.75rem, 40px); border: 2px dashed var(--warning); border-radius: 0.6rem; color: var(--warning); }

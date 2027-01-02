@@ -11,20 +11,22 @@
 // may be missing: then nothing is planned, but positions read during a jump still tell where it goes.
 //
 // Works only on a screen of the deck that has the panel: elsewhere nothing is read, planned, shown or heard.
-// Loaded after app.js, layout.js and prospect-data.js, and before places.js, whose readers it shares.
+// Loaded after app.js, layout.js, prospect-data.js and places.js, which runs the reader of the position for both.
 
 const prospect = (() => {
   const KEY = 'prospect';
   const SOON = 10;            // Seconds before the warning in which the panel counts down in blocks. As in warnState.
   const TYPED_OLD = 60;       // Seconds after which a typed signature counts as old.
   const HIT_STAYS = 600;      // Seconds that a possible target stays in the small row, with its number: to find it again when passing by.
-  const POSITION_OLD = 10;    // Seconds without a position from the screen until the last one shows its age.
+  const EXACT = 1e4;          // Metres flown since a position was read, up to which a jump's direction can be told from it.
+  const NO_SPEED = 1500;      // Metres a second, if the game sends no speed: more than most ships fly.
   const SILENT = 180;         // Seconds that a reader has had nothing until a small sign tells it. Single misses never show.
   const SAID_MS = 10000;      // A number that was there this short a time ago is not said again: tags flicker, and the player looks around.
   const BACK_MS = 5000;       // After the player goes back to the game, so long until a number from before is let go.
   const PAST_MS = 10000;      // So long it says to leave after the band. A player who flies on then means to.
   const WINDOW = 20;          // Seconds of the way that the picture shows during the jump.
-  const STILL = 1e6;          // Metres. Moves smaller than this change no plan.
+  const OTHER_SYSTEM_MS = 10000; // So long until the next try after a position in another star system than the telemetry's.
+  const STILL = 1e6;          // Metres. Moves smaller than this change no plan. After a larger one the start is read anew.
   const APART = 3e8;          // Metres between two positions in a jump, before they tell its direction.
   const ENOUGH = 6;           // So many positions of a jump tell where it goes. The reader then rests until it ends.
   const DRIVES_MAX = 60;
@@ -56,6 +58,7 @@ const prospect = (() => {
     finder: 'off',            // The reader of the position: 'off' or 'on'.
     readAt: -Infinity,        // When it last gave one, and which.
     last: null,
+    flown: Infinity,          // Metres the ship can have flown since `at` was true, or since `last`. Infinity: it can be anywhere.
     byHand: false,            // The player wants to choose the start, though the screen gives it.
     pasting: false,
     jump: null,               // The jump under way: beginJump.
@@ -84,6 +87,9 @@ const prospect = (() => {
   const minutes = (sec) => `${Math.floor(Math.round(sec) / 60)}:${String(Math.round(sec) % 60).padStart(2, '0')}`;
   /** Whether the band is in another star system than the ship: all sums would then be wrong. */
   const elsewhere = () => Boolean(s.system && beltNow() && beltNow().system.toLowerCase() !== s.system.toLowerCase());
+
+  /** Whether the deck knows no band at all in the star system the ship is in, as in Pyro and Nyx: nothing to time there. */
+  const untimed = () => Boolean(s.system && !BANDS.some((b) => b.system.toLowerCase() === s.system.toLowerCase()));
 
   // The markers and bodies of the band's star system, or none: the player's wiki lookup may be off or still under way.
   const lists = () => (bandNow() ? prospectData(bandNow().system) : null);
@@ -157,7 +163,7 @@ const prospect = (() => {
   const placeOf = (words) => { const wanted = words && markerName(words); return places().find((p) => wanted && (p.name === wanted || wanted.startsWith(`${p.name} `))) ?? null; };
   function beginJump(q, now) {
     const route = routeNow(), leg = route?.legs[0] ?? null, length = leg && apart(leg.from, leg.to), named = placeOf(q.destination);
-    const stood = isRead() && !isOld() ? { p: s.last, left: q.remaining_m } : null;
+    const stood = isRead() && s.flown < EXACT ? { p: s.last, left: q.remaining_m } : null;
     s.step = 'jump';
     s.result = null;
     s.cameBy = null;
@@ -268,6 +274,7 @@ const prospect = (() => {
     const pressed = j.pressed && clockNow - j.pressed.at < LEAVES_WITHIN ? j.pressed : null;
     const stopped = (by, warnedLeft, speed) => { s.stops = [...s.stops, { by, warnedLeft, stoppedLeft: j.left, speed }].slice(-STOPS_MAX); keep(); };
     if (live && pressed) stopped('button', Math.max(j.left, pressed.left), pressed.speed);
+    s.flown = Infinity; // One reading after each jump: what is worked out here can be a little off.
     if (!j.planned || !band) { s.at = s.last && clockNow - s.readAt < 1000 ? { name: 'Here', ...s.last, from: 'screen' } : null; return; }
     if (!j.stretch) { // To the end: the next leg starts there, or the place lies in the band.
       const goal = planned.routes.find((r) => r.legs[0].to === j.leg.to)?.legs.at(-1).to;
@@ -303,6 +310,7 @@ const prospect = (() => {
     clockNow = now;
     s.readAt = now;
     s.last = { x: p.x, y: p.y, z: p.z };
+    s.flown = 0;
     if (s.jump) { if (wantsWay()) { goesWhere(s.last, then); tellStop(); } draw(); return; }
     if (s.byHand) return;
     // Small moves change no plan: the ways are worked out again only when the ship is somewhere else.
@@ -311,24 +319,36 @@ const prospect = (() => {
   }
   /** Whether more positions would tell more about the jump under way. */
   const wantsWay = () => Boolean(s.jump && bandNow() && !elsewhere() && (s.jump.reads.length ? s.jump.reads.length < ENOUGH && (!s.jump.stood || s.jump.reads.length < 2) : !s.jump.planned));
+  /** A start that is known without the screen. */
+  function startAt(at) { s.at = at; s.flown = 0; }
   /** The place the game gave for /showlocation. */
   function located(p) {
     if (s.jump || !isPoint(p)) return;
-    s.at = { name: 'Here', x: p.x, y: p.y, z: p.z, from: 'typed' };
+    startAt({ name: 'Here', x: p.x, y: p.y, z: p.z, from: 'typed' });
     s.way = 0;
     s.pasting = false;
     if (s.result && bandNow()) judge();
     draw();
   }
   const isRead = () => s.at?.from === 'screen' && !s.byHand && s.finder === 'on';
-  /** Whether the place shown was read, but some time ago. */
-  const isOld = () => isRead() && clockNow - s.readAt > POSITION_OLD * 1000;
+  /** How far the ship can be from the start that is shown. */
+  const offStart = () => s.flown + (s.at?.from === 'screen' && s.last ? apart(s.at, s.last) : 0);
+  /** Whether the place shown was read, but the ship may have left it. One that it didn't leave stays good. */
+  const isOld = () => isRead() && offStart() > STILL;
   const ago = (at) => { const age = Math.max(0, Math.floor((clockNow - at) / 1000)); return age < 60 ? [age, 's ago'] : [Math.floor(age / 60), 'min ago']; };
   /** Whether the reader that this step needs has had nothing for a long time. */
   const isSilent = () => (s.step === 'scan' ? ['none', 'read'].includes(s.reader) && (s.blind || (s.reader === 'none' && clockNow - s.heardAt > SILENT * 1000))
-    : readingPosition && clockNow - Math.max(s.readAt, positionSince) > SILENT * 1000);
+    : readingPosition !== null && clockNow - Math.max(s.readAt, positionSince) > SILENT * 1000);
 
   let place = null; // The place the game names, as last sent.
+  let lastNamed = null; // The last one that had a name.
+  let moved = { at: null, speed: 0 }; // The last frame: when, and how fast the ship was.
+  /** Adds up how far the ship has flown since its place was known. */
+  function fly(f, now) {
+    const speed = f.ship.quantum?.state === 'Traveling' ? moved.speed : f.speed_ms ?? NO_SPEED; // A jump is not flown: it has just begun.
+    if (moved.at !== null) s.flown += Math.max(speed, moved.speed) * Math.max(0, now - moved.at) / 1000;
+    moved = { at: now, speed };
+  }
   function frame(f, now = performance.now()) {
     const here = deckLayout.has('prospect');
     clockNow = now;
@@ -338,7 +358,13 @@ const prospect = (() => {
       return;
     }
     live = f.source === 'LIVE';
+    // Another ship, or back in this one: it can be somewhere else, unless the game still names the place.
+    if (s.ship !== (f.ship.class_name ?? '')) {
+      moved.at = null;
+      if (s.at?.from !== 'game' || f.location !== place) s.flown = Infinity;
+    }
     s.ship = f.ship.class_name ?? '';
+    fly(f, now);
     s.system = f.location_within?.[0]?.replace(/ system$/i, '') || s.system;
     nearGround = f.ship.radar_altitude_m != null;
     const q = f.ship.quantum;
@@ -347,10 +373,13 @@ const prospect = (() => {
       if (!s.jump && here) beginJump(q, now);
       if (s.jump) flyOn(q, now);
     } else if (s.jump) endJump();
+    if (q?.state === 'Traveling') s.flown = Infinity; // Also in a jump that the panel doesn't follow.
     if (f.location !== place) {
       place = f.location;
       const known = place && !s.jump && !(isRead() && !isOld()) && places().find((p) => p.name === markerName(place));
-      if (known) { s.at = { ...known, from: 'game' }; s.way = 0; s.result = null; s.cameBy = null; }
+      if (known) { startAt({ ...known, from: 'game' }); s.way = 0; s.result = null; s.cameBy = null; }
+      else if (place && place !== lastNamed && !s.jump) s.flown = Infinity; // Another place, maybe without a flight: a respawn, say.
+      lastNamed = place ?? lastNamed;
     }
     if (f.operator_mode !== mode) {
       mode = f.operator_mode;
@@ -361,16 +390,20 @@ const prospect = (() => {
 
   // ---- The two readers. Each runs only while the player has turned it on, the panel is on this screen, and it can help.
   let reading = false;         // Whether the signature reader was asked to run.
-  let readingPosition = false; // Whether the panel needs the position reader. places.js runs it, also for its own window.
+  let readingPosition = null;  // How often the panel needs a position: 'live', 'once' or null. places.js runs the reader, also for its own window.
   let positionSince = 0;
-  const needsPosition = () => s.ship !== null && s.step === 'jump' && Boolean(bandNow()) && !elsewhere() && (!s.jump || wantsWay()) && deckLayout.has('prospect');
+  let otherSystemAt = -Infinity; // When a position was read in another star system than the game's telemetry tells.
+  /** Whether a position can help: for the plan, or for the way of a jump that nobody planned. */
+  const usesPosition = () => s.ship !== null && s.step === 'jump' && Boolean(bandNow()) && !elsewhere() && (!s.jump || wantsWay()) && deckLayout.has('prospect');
+  /** One sure position does for a plan, until the ship has left the place. A start that the player chose needs none. */
+  const needsPosition = () => (!usesPosition() ? null : s.jump ? 'live' : !s.byHand && clockNow - otherSystemAt > OTHER_SYSTEM_MS && (!s.at || offStart() > STILL) ? 'once' : null);
   /** Every number that a tag can show, as far as the deck knows: the reader is stricter with others. */
   const POSSIBLE = [...new Set(TYPES.flatMap((t) => [t.value, ...(t.also ?? []).map((a) => a.value)]).filter((v) => v > 0)
     .flatMap((v) => Array.from({ length: MOST_COUNT }, (_, i) => v * (i + 1))))];
   function runReaders() {
     s.finder = settings.screenPosition && spotScreenReady ? 'on' : 'off';
-    const position = s.finder === 'on' && needsPosition();
-    if (position !== readingPosition) { readingPosition = position; positionSince = clockNow; spotsForPanel(position); }
+    const position = s.finder === 'on' ? needsPosition() : null;
+    if (position !== readingPosition) { if (!readingPosition) positionSince = clockNow; readingPosition = position; spotsForPanel(position); }
     const may = settings.screenSignature && spotScreenReady;
     const scans = may && mode === 'scan' && s.ship !== null && !s.jump && !document.hidden && deckLayout.has('prospect');
     if (scans !== reading) {
@@ -463,7 +496,7 @@ const prospect = (() => {
   const fromPick = () => pick('From', s.at ? s.at.name : '', [
     [null, [...(s.at ? [] : [['', 'Choose']]), ...(s.byHand ? [['#screen', 'From the screen']] : []), ...(s.at && !places().some((p) => p.name === s.at.name) ? [[s.at.name, s.at.name]] : []), ['#paste', 'Paste /showlocation']]],
     ['Places', places().map((p) => [p.name, p.name])]],
-    (value) => { s.way = 0; if (value === '#paste') s.pasting = true; else if (value === '#screen') s.byHand = false; else if (value && value !== s.at?.name) s.at = { ...places().find((p) => p.name === value), from: 'list' }; draw(); });
+    (value) => { s.way = 0; if (value === '#paste') s.pasting = true; else if (value === '#screen') { s.byHand = false; s.flown = Infinity; runReaders(); } else if (value && value !== s.at?.name) startAt({ ...places().find((p) => p.name === value), from: 'list' }); draw(); });
   const wayWords = (r) => (r.legs.length > 1 && !isRead() ? `via ${r.legs[0].to.name}` : r.legs[0].to.name); // No two ways go by the same place.
   /** How far and how long a way is, up to the stop: "2 jumps · 62.1 Gm · ~9 min". The time only with this ship's own drive,
    *  and about: between two jumps it takes 45 s for turning and spooling. */
@@ -517,10 +550,12 @@ const prospect = (() => {
   }
   function drawPlan(body, B) {
     const band = bandNow(), belt = beltNow();
+    const none = untimed() ? `No timed stops in ${s.system}` : null;
+    if (!belt && none) { put(body, bandPick(), big(none.length * 0.8, none), make('p', 'pp-sub', 'Jump all the way to a marker')); body.dataset.kind = 'words'; return; }
     if (!belt) { put(body, label('Where to?'), bandPick()); body.dataset.kind = 'ask'; return; }
-    if (elsewhere()) { put(body, bandPick(), big(14, `This is in ${belt.system}`)); body.dataset.kind = 'words'; return; }
+    if (elsewhere()) { put(body, bandPick(), big(14, `This is in ${belt.system}`), none ? make('p', 'pp-sub', none) : null); body.dataset.kind = 'words'; return; }
     if (!band) { // A belt whose edges nobody has given: only its marker helps.
-      put(body, bandPick(), belt.marker ? label('Jump to marker') : null, big(belt.marker ? 16 : 14, belt.marker ? name(belt.marker) : 'Position unknown'));
+      put(body, bandPick(), belt.marker ? label('Jump to marker') : null, big(belt.marker ? 16 : 14, belt.marker ? name(belt.marker) : 'Position unknown'), none && !belt.marker ? make('p', 'pp-sub', none) : null);
       body.dataset.kind = 'words';
       return;
     }
@@ -529,7 +564,7 @@ const prospect = (() => {
       input.placeholder = '/showlocation';
       input.setAttribute('aria-label', 'Paste what /showlocation gave');
       input.dataset.focus = 'paste';
-      input.addEventListener('input', () => { const p = coordinates(input.value); if (p) { s.at = { name: 'Here', ...p, from: 'typed' }; s.pasting = false; draw(); } });
+      input.addEventListener('input', () => { const p = coordinates(input.value); if (p) { startAt({ name: 'Here', ...p, from: 'typed' }); s.pasting = false; draw(); } });
       put(body, bandPick(), label('Paste here'), make('div', 'pp-ask', input, press('pp-quiet', 'Cancel', () => { s.pasting = false; draw(); }, 'cancel')));
       body.dataset.kind = 'ask';
       return;
@@ -574,6 +609,8 @@ const prospect = (() => {
   function jumpNow() {
     const j = s.jump;
     const left = far(j.left);
+    // Where nothing is timed the game's own time of arrival is all there is to show. It doesn't always name the place.
+    if (!j.planned && untimed()) return { state: 'whole', over: 'Arrives in', main: j.eta == null ? '…' : minutes(j.eta), ...(j.to ? { sub: j.to } : { left }) };
     if (!j.planned) return { state: 'other', over: !beltNow() ? 'No band chosen' : elsewhere() ? `The band is in ${beltNow().system}` : j.misses ? 'Misses the band' : s.finder === 'on' && wantsWay() ? 'Reading the way…' : 'Way unknown', main: left[0], unit: left[1] };
     if (!j.stretch) return { state: 'whole', over: 'Stay in quantum', main: j.eta == null ? '…' : minutes(j.eta), sub: j.leg.to.name };
     const { state, seconds } = j.told, about = driveNow() ? '' : '~';
@@ -846,9 +883,10 @@ const prospect = (() => {
   }
   function openInfo() {
     const [box, heading] = windowOf('pp-details', 'Sources and details', 'info');
-    const rows = [], band = bandNow(), route = !s.jump && routeNow(), delay = delayNow();
+    const rows = [], band = bandNow(), route = s.jump ? null : routeNow(), delay = delayNow();
     const FROM = { game: 'The game names it', list: 'You chose it', typed: '/showlocation', screen: `Read from the screen, ${ago(s.readAt).join(' ')}`, stop: 'Worked out from the distance left at your stop' };
     if (s.step === 'jump') {
+      if (untimed()) rows.push([s.system, 'The deck knows no belt with measured edges here, so there is no stop to plan or count down to.']);
       if (beltNow()) rows.push(['Band', band ? `${band.source}. Not checked in this version.` : `${beltNow().note} ${beltNow().source ?? ''}`]);
       rows.push(['Your position', s.at ? FROM[s.at.from] : 'Not known']);
       if (isSilent()) rows.push(['Reader', `No position for ${ago(Math.max(s.readAt, positionSince))[0]} min. It needs the game's line of numbers at the top right (r_DisplayInfo).`]);
@@ -876,13 +914,20 @@ const prospect = (() => {
   const settingsChanged = () => { runReaders(); draw(); };
   unlinked.push(() => { s.jump = s.ship = null; settingsChanged(); });
   invoke('read_screen_signature', { on: false, possible: null }).catch(() => {}); // One that ran before the page was loaded again.
-  listen('screen-position', ({ payload }) => {
-    if (!settings.screenPosition || !readingPosition || payload.state !== 'read') return; // Still on its way when it was turned off.
+  /** What the reader of the position says: places.js passes it on. */
+  function seen(payload) {
+    // Also one that was read for the Places window. In a plan it has to last, so it must be sure.
+    if (!settings.screenPosition || payload.state !== 'read' || !usesPosition() || !(s.jump || payload.sure)) return;
     const now = performance.now();
     s.system ??= payload.system ?? null;
-    if (payload.system && payload.system.toLowerCase() !== s.system?.toLowerCase()) return; // The game itself says another star system.
+    if (payload.system && payload.system.toLowerCase() !== s.system?.toLowerCase()) { // The game itself says another star system.
+      clockNow = otherSystemAt = now;
+      runReaders();
+      return;
+    }
     position(payload, now, now - Math.min(5000, Math.max(0, Date.now() - payload.at_unix_ms)));
-  });
+    runReaders();
+  }
   listen('showlocation', ({ payload }) => { if (settings.showlocation && deckLayout.has('prospect')) located(payload); });
   listen('screen-signature', ({ payload }) => {
     if (!reading) return;
@@ -892,5 +937,5 @@ const prospect = (() => {
   });
   document.addEventListener('visibilitychange', () => { if (reading || readingPosition) runReaders(); });
   deckLayout.onDrawn(draw);
-  return { settingsChanged, frame, read, position, located, type, draw, count, state: s, openTargets, openInfo };
+  return { settingsChanged, frame, read, position, seen, located, type, draw, count, state: s, openTargets, openInfo };
 })();
